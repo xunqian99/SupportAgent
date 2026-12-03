@@ -1,0 +1,136 @@
+name: ${SUPPORTLAB_PROJECT_NAME:-supportlab}
+
+x-business-env: &business-env
+  SUPPORTLAB_DATABASE_URL: "postgresql+psycopg://supportlab:${SUPPORTLAB_DATABASE_PASSWORD:?set lab database password}@supportlab-postgres:5432/supportlab"
+  SUPPORTLAB_BROKER_URL: "redis://supportlab-redis:6379/0"
+  SUPPORTLAB_DOWNSTREAM_URL: "http://supportlab-downstream:8000/work"
+  SUPPORTLAB_QUEUE: "supportlab.tasks"
+  SUPPORTLAB_WORKER_NAME: "supportlab@worker"
+  SUPPORTLAB_LOG_DIR: "/app/supportlab-logs"
+
+x-build: &build
+  context: ..
+  dockerfile: Dockerfile
+
+services:
+  supportlab-bootstrap:
+    build: *build
+    environment:
+      <<: *business-env
+      SUPPORTLAB_PROBE_DATABASE_PASSWORD: "${SUPPORTLAB_PROBE_DATABASE_PASSWORD:?set separate probe database password}"
+    command: ["python", "-m", "techresearch.supportlab_bootstrap"]
+    depends_on:
+      supportlab-postgres: {condition: service_healthy}
+    networks: [supportlab]
+    restart: "no"
+
+  supportlab-api:
+    build: *build
+    environment: *business-env
+    command: ["uvicorn", "techresearch.supportlab_api:create_api_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+    ports: ["127.0.0.1:18200:8000"]
+    volumes: ["supportlab-logs:/app/supportlab-logs"]
+    depends_on:
+      supportlab-bootstrap: {condition: service_completed_successfully}
+      supportlab-redis: {condition: service_started}
+    labels:
+      techresearch.acceptance_owner: "${SUPPORTLAB_INSTANCE_ID:?set unique lab instance UUID hex}"
+      techresearch.acceptance_role: api
+    networks: [supportlab]
+    restart: "no"
+
+  supportlab-mcp:
+    build: *build
+    environment:
+      SUPPORTLAB_ENVIRONMENT_ID: supportlab
+      SUPPORTLAB_OWNER_ID: "${SUPPORTLAB_OWNER_ID:?set existing Agent account UUID}"
+      SUPPORTLAB_MCP_TOKEN: "${SUPPORTLAB_MCP_TOKEN:?set read-only MCP token}"
+      SUPPORTLAB_API_URL: "http://supportlab-api:8000/health"
+      SUPPORTLAB_DATABASE_PROBE_URL: "postgresql://supportlab_probe:${SUPPORTLAB_PROBE_DATABASE_PASSWORD:?set separate probe database password}@supportlab-postgres:5432/supportlab"
+      SUPPORTLAB_BROKER_PROBE_URL: "redis://supportlab-redis:6379/0"
+      SUPPORTLAB_DEPENDENCY_URL: "http://supportlab-downstream:8000/probe"
+      SUPPORTLAB_QUEUE: "supportlab.tasks"
+      SUPPORTLAB_WORKER_NAME: "supportlab@worker"
+      SUPPORTLAB_LOG_DIR: "/app/supportlab-logs"
+    command: ["uvicorn", "techresearch.supportlab_app:create_mcp_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+    ports: ["127.0.0.1:18201:8000"]
+    volumes: ["supportlab-logs:/app/supportlab-logs:ro"]
+    depends_on:
+      supportlab-bootstrap: {condition: service_completed_successfully}
+      supportlab-redis: {condition: service_started}
+    labels:
+      techresearch.acceptance_owner: "${SUPPORTLAB_INSTANCE_ID:?set unique lab instance UUID hex}"
+      techresearch.acceptance_role: mcp
+    networks: [supportlab]
+    restart: "no"
+
+  supportlab-worker:
+    build: *build
+    environment: *business-env
+    command: ["python", "-m", "techresearch.supportlab_worker"]
+    volumes: ["supportlab-logs:/app/supportlab-logs"]
+    depends_on:
+      supportlab-bootstrap: {condition: service_completed_successfully}
+      supportlab-redis: {condition: service_started}
+    labels:
+      techresearch.acceptance_owner: "${SUPPORTLAB_INSTANCE_ID:?set unique lab instance UUID hex}"
+      techresearch.acceptance_role: worker
+    networks: [supportlab]
+    restart: "no"
+
+  supportlab-redis:
+    image: redis:7-alpine
+    labels:
+      techresearch.acceptance_owner: "${SUPPORTLAB_INSTANCE_ID:?set unique lab instance UUID hex}"
+      techresearch.acceptance_role: redis
+    networks: [supportlab]
+
+  supportlab-postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: supportlab
+      POSTGRES_PASSWORD: "${SUPPORTLAB_DATABASE_PASSWORD:?set lab database password}"
+      POSTGRES_DB: supportlab
+    volumes: ["supportlab-postgres:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U supportlab -d supportlab"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    labels:
+      techresearch.acceptance_owner: "${SUPPORTLAB_INSTANCE_ID:?set unique lab instance UUID hex}"
+      techresearch.acceptance_role: postgres
+    networks: [supportlab]
+
+  supportlab-downstream:
+    build: *build
+    command: ["uvicorn", "techresearch.supportlab_downstream:create_downstream_app", "--factory", "--host", "0.0.0.0", "--port", "8000"]
+    environment:
+      SUPPORTLAB_LOG_DIR: /app/supportlab-logs
+      SUPPORTLAB_DELAY_DIR: /app/supportlab-delay
+      SUPPORTLAB_INSTANCE_ID: "${SUPPORTLAB_INSTANCE_ID:?set unique lab instance UUID hex}"
+    volumes:
+      - "supportlab-logs:/app/supportlab-logs"
+      - type: bind
+        source: "${SUPPORTLAB_DELAY_DIRECTORY:?prepare an absolute delay directory first}"
+        target: /app/supportlab-delay
+        read_only: true
+        bind:
+          create_host_path: false
+    labels:
+      techresearch.acceptance_owner: "${SUPPORTLAB_INSTANCE_ID:?set unique lab instance UUID hex}"
+      techresearch.acceptance_role: downstream
+    networks: [supportlab]
+    restart: "no"
+
+networks:
+  supportlab:
+    name: ${SUPPORTLAB_NETWORK_NAME:-supportlab-isolated}
+    internal: true
+    labels:
+      techresearch.acceptance_owner: "${SUPPORTLAB_INSTANCE_ID:?set unique lab instance UUID hex}"
+      techresearch.acceptance_role: network
+
+volumes:
+  supportlab-logs:
+  supportlab-postgres:

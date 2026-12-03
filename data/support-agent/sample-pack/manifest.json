@@ -1,0 +1,12 @@
+{
+  "schema_version": "support-agent.sample-pack.v1",
+  "name": "SupportAgent public-doc demo pack",
+  "not_enterprise_data": true,
+  "description": "自建演示资料，内容依据公开官方文档整理；用于验证导入、解析、分块和引用链路。",
+  "items": [
+    {"id": "celery-workers", "title": "Celery Workers（演示摘录）", "uri": "sample://celery/workers", "path": "celery-workers.md", "media_type": "text/markdown", "source_url": "https://docs.celeryq.dev/en/v5.5.3/userguide/workers.html"},
+    {"id": "celery-routing", "title": "Celery Routing（演示摘录）", "uri": "sample://celery/routing", "path": "celery-routing.md", "media_type": "text/markdown", "source_url": "https://docs.celeryq.dev/en/v5.5.3/userguide/routing.html"},
+    {"id": "redis-connection", "title": "Redis Connection（演示摘录）", "uri": "sample://redis/connection", "path": "redis-connection.md", "media_type": "text/markdown", "source_url": "https://redis.io/docs/latest/develop/clients/redis-py/connect/"},
+    {"id": "postgres-connection", "title": "PostgreSQL Connection（演示摘录）", "uri": "sample://postgres/connection", "path": "postgres-connection.md", "media_type": "text/markdown", "source_url": "https://www.postgresql.org/docs/17/runtime-config-connection.html"}
+  ]
+}

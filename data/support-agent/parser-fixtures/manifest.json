@@ -1,0 +1,30 @@
+{
+  "origin": "self-made-parser-fixture",
+  "not_enterprise_data": true,
+  "family": "parser-connection-reference",
+  "split": "development-fixture-not-reviewed-gold",
+  "generator": "scripts/build_support_pdf_fixtures.py",
+  "reportlab_version": "4.5.1",
+  "font_sha256": "aa4560dd8fe5645745fed3ffa301c3ca4d6c03cbd738145b613303961ba733b8",
+  "files": [
+    {
+      "path": "native-reference.pdf",
+      "pages": 20,
+      "sha256": "9d9a83750a2a81d9c416740062fdf763eaecc84563bc7c2f2683c32da289d817",
+      "variant": "native-text-multicolumn-table-code-20-distinct-pages"
+    },
+    {
+      "path": "scanned-reference.pdf",
+      "pages": 1,
+      "sha256": "d7627919f9e708c4fdf093a150b5beba33a96474a0a7e5ff23071c15704374c2",
+      "variant": "raster-only-native-page-1"
+    }
+  ],
+  "expected_terms": [
+    "socket_timeout",
+    "pool_size",
+    "3 seconds",
+    "10 connections"
+  ],
+  "quality_status": "unreviewed_fixture_expectations_not_human_evaluation"
+}

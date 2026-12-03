@@ -1,0 +1,103 @@
+from functools import lru_cache
+
+from pydantic import Field, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from .support.context import RegisteredEnvironment
+from .support.diagnostic_contracts import MCPConnection
+
+
+def compose_stream_parameters(config) -> dict:
+    enabled = getattr(config, "support_compose_thinking", False)
+    if type(enabled) is not bool:
+        raise ValueError("正文思考开关必须是布尔值")
+    return {"enable_thinking": True, "thinking_budget": 1024} if enabled else {"enable_thinking": False}
+
+
+def decision_response_mode(config) -> str:
+    enabled = getattr(config, "support_decision_json_schema", False)
+    if type(enabled) is not bool:
+        raise ValueError("动作schema开关必须是布尔值")
+    return "json_schema" if enabled else "json_object"
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    database_url: str = "postgresql+psycopg://research:research@127.0.0.1:55433/research"
+    redis_url: str = "redis://localhost:56380/0"
+    dashscope_api_key: str = ""
+    tavily_api_key: str = ""
+    github_personal_access_token: str = ""
+    github_mcp_command: str = "github-mcp-server"
+    langfuse_public_key: str = ""
+    langfuse_secret_key: str = ""
+    langfuse_base_url: str = "https://cloud.langfuse.com"
+    model_base_url: str = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    rerank_url: str = (
+        "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank"
+    )
+    chat_model: str = "qwen-plus"
+    support_compose_thinking: bool = False
+    support_decision_json_schema: bool = False
+    embedding_model: str = "text-embedding-v4"
+    embedding_dimensions: int = Field(default=1024, ge=1024, le=1024)
+    rerank_model: str = "qwen3-rerank"
+    allowed_domains: list[str] = [
+        "postgresql.org",
+        "github.com",
+        "raw.githubusercontent.com",
+        "docs.celeryq.dev",
+        "docs.langchain.com",
+        "redis.io",
+        "redis.readthedocs.io",
+        "docs.temporal.io",
+        "qdrant.tech",
+        "milvus.io",
+        "docs.tavily.com",
+        "help.aliyun.com",
+        "docs.sqlalchemy.org",
+        "docs.python.org",
+    ]
+    data_dir: str = "data/raw"
+    fetch_dns_doh: str = ""
+    max_tool_calls: int = 20
+    max_seconds: int = 300
+    max_followups: int = 2
+    max_concurrency: int = 2
+    cors_origins: list[str] = ["http://localhost:15173", "http://127.0.0.1:15173"]
+    support_environments: list[RegisteredEnvironment] = Field(default_factory=list)
+    support_mcp_connections: list[MCPConnection] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def unique_support_environments(self):
+        ids = [row.id for row in self.support_environments]
+        if len(set(ids)) != len(ids):
+            raise ValueError("环境登记 ID 不得重复")
+        connections = [row.environment_id for row in self.support_mcp_connections]
+        if len(set(connections)) != len(connections) or not set(connections).issubset(ids):
+            raise ValueError("MCP 连接必须唯一并指向已登记环境")
+        return self
+
+    def public_config(self) -> dict:
+        return {
+            "model": self.chat_model,
+            "embedding": self.embedding_model,
+            "dimensions": self.embedding_dimensions,
+            "reranker": self.rerank_model,
+            "region": "北京",
+            "thinking": False,
+            "compose_thinking": self.support_compose_thinking,
+            "decision_json_schema": self.support_decision_json_schema,
+            "configured": {
+                "model": bool(self.dashscope_api_key),
+                "search": bool(self.tavily_api_key),
+                "github": bool(self.github_personal_access_token),
+                "tracing": bool(self.langfuse_public_key and self.langfuse_secret_key),
+                "diagnostic_mcp": bool(self.support_mcp_connections),
+            },
+        }
+
+
+@lru_cache
+def settings() -> Settings:
+    return Settings()

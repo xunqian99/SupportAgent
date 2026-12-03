@@ -1,0 +1,7 @@
+[
+  {"id":"pgvector-readme","title":"pgvector README","url":"https://raw.githubusercontent.com/pgvector/pgvector/master/README.md","media_type":"text/markdown","topic":"rag","license":"PostgreSQL License"},
+  {"id":"postgres-fts","title":"PostgreSQL Full Text Search","url":"https://www.postgresql.org/docs/current/textsearch.html","media_type":"text/html","topic":"rag","license":"PostgreSQL License"},
+  {"id":"celery-tasks","title":"Celery Tasks","url":"https://docs.celeryq.dev/en/stable/userguide/tasks.html","media_type":"text/html","topic":"workflow","license":"Documentation license pending upstream verification; retain attribution"},
+  {"id":"github-mcp","title":"Official GitHub MCP README v2.1.0","url":"https://raw.githubusercontent.com/github/github-mcp-server/v2.1.0/README.md","media_type":"text/markdown","topic":"tools","license":"MIT"},
+  {"id":"celery-canvas","title":"Celery Canvas","url":"https://docs.celeryq.dev/en/stable/userguide/canvas.html","media_type":"text/html","topic":"workflow","license":"Documentation license pending upstream verification; retain attribution"}
+]

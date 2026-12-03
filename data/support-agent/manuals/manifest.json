@@ -1,0 +1,180 @@
+{
+  "schema_version": "support-local-corpus-manifest-v1",
+  "source_count": 6,
+  "sources": [
+    {
+      "source_id": "task-lifecycle",
+      "source_type": "project_manual",
+      "component": "SupportLab",
+      "version": "manual-1",
+      "uri": "support-manual://supportlab/task-lifecycle",
+      "title": "SupportLab 任务身份与生命周期",
+      "path": "task-lifecycle.md",
+      "media_type": "text/markdown",
+      "license_or_attribution": "Project-authored SupportAgent documentation",
+      "raw_sha256": "3257d3476e858fde7f7966e338706cd804edfe98843a0b881ab4b1236173cddd",
+      "byte_size": 3044,
+      "code_references": [
+        {
+          "path": "src/techresearch/supportlab_api.py",
+          "sha256": "8988e0d61c496a94b35ca2e35561d61a565267fdc92c99b46a5dba18e072ead2"
+        },
+        {
+          "path": "src/techresearch/supportlab_storage.py",
+          "sha256": "9e7c55dc6c1a30e7fd2de4908506e9eab03f0b3e72d14e0ae01669413d9d9921"
+        },
+        {
+          "path": "src/techresearch/supportlab_tasks.py",
+          "sha256": "8dbe3f7b86aa59ebe738f1eaade693651ec48e25f958e610290d3007fe25f71e"
+        }
+      ]
+    },
+    {
+      "source_id": "worker-consumption",
+      "source_type": "project_manual",
+      "component": "SupportLab",
+      "version": "manual-1",
+      "uri": "support-manual://supportlab/worker-consumption",
+      "title": "SupportLab 消费者与队列观察",
+      "path": "worker-consumption.md",
+      "media_type": "text/markdown",
+      "license_or_attribution": "Project-authored SupportAgent documentation",
+      "raw_sha256": "b0a7a9ac6d119db2e39ac4f8fa9267abd007428804f7361b1d3d2b6a93b99250",
+      "byte_size": 3190,
+      "code_references": [
+        {
+          "path": "src/techresearch/supportlab_probes.py",
+          "sha256": "673fe603683e02281a8b8eb6fc10864399fb39227e2ad70d7524b64389ccb847"
+        },
+        {
+          "path": "src/techresearch/support/diagnostic_contracts.py",
+          "sha256": "e24d64a0390cd469af4f5a3c591928a425bd1000fdfbd6d69e4d0324bfba210a"
+        },
+        {
+          "path": "src/techresearch/supportlab_tasks.py",
+          "sha256": "8dbe3f7b86aa59ebe738f1eaade693651ec48e25f958e610290d3007fe25f71e"
+        },
+        {
+          "path": "src/techresearch/supportlab_storage.py",
+          "sha256": "9e7c55dc6c1a30e7fd2de4908506e9eab03f0b3e72d14e0ae01669413d9d9921"
+        }
+      ]
+    },
+    {
+      "source_id": "message-publication",
+      "source_type": "project_manual",
+      "component": "SupportLab",
+      "version": "manual-1",
+      "uri": "support-manual://supportlab/message-publication",
+      "title": "SupportLab 消息发布与不确定结果",
+      "path": "message-publication.md",
+      "media_type": "text/markdown",
+      "license_or_attribution": "Project-authored SupportAgent documentation",
+      "raw_sha256": "136386e5ac37a4bdb86a87c998dde793d719eabb50ccf7b91abe75b1b6fecb96",
+      "byte_size": 3073,
+      "code_references": [
+        {
+          "path": "src/techresearch/supportlab_api.py",
+          "sha256": "8988e0d61c496a94b35ca2e35561d61a565267fdc92c99b46a5dba18e072ead2"
+        },
+        {
+          "path": "src/techresearch/supportlab_tasks.py",
+          "sha256": "8dbe3f7b86aa59ebe738f1eaade693651ec48e25f958e610290d3007fe25f71e"
+        },
+        {
+          "path": "src/techresearch/supportlab_storage.py",
+          "sha256": "9e7c55dc6c1a30e7fd2de4908506e9eab03f0b3e72d14e0ae01669413d9d9921"
+        }
+      ]
+    },
+    {
+      "source_id": "storage-access",
+      "source_type": "project_manual",
+      "component": "SupportLab",
+      "version": "manual-1",
+      "uri": "support-manual://supportlab/storage-access",
+      "title": "SupportLab 数据库访问与结果持久化",
+      "path": "storage-access.md",
+      "media_type": "text/markdown",
+      "license_or_attribution": "Project-authored SupportAgent documentation",
+      "raw_sha256": "6e15cbeb2893f80bd0b6f04bb232154b4ba299450d689bf2fc2d5cd133950527",
+      "byte_size": 2995,
+      "code_references": [
+        {
+          "path": "src/techresearch/supportlab_probes.py",
+          "sha256": "673fe603683e02281a8b8eb6fc10864399fb39227e2ad70d7524b64389ccb847"
+        },
+        {
+          "path": "src/techresearch/supportlab_storage.py",
+          "sha256": "9e7c55dc6c1a30e7fd2de4908506e9eab03f0b3e72d14e0ae01669413d9d9921"
+        },
+        {
+          "path": "src/techresearch/supportlab_tasks.py",
+          "sha256": "8dbe3f7b86aa59ebe738f1eaade693651ec48e25f958e610290d3007fe25f71e"
+        }
+      ]
+    },
+    {
+      "source_id": "downstream-requests",
+      "source_type": "project_manual",
+      "component": "SupportLab",
+      "version": "manual-1",
+      "uri": "support-manual://supportlab/downstream-requests",
+      "title": "SupportLab 下游请求与超时判断",
+      "path": "downstream-requests.md",
+      "media_type": "text/markdown",
+      "license_or_attribution": "Project-authored SupportAgent documentation",
+      "raw_sha256": "c361be8c1de487e9bbf183657cf8abc3033171c0ed99775c58db5795d972c61b",
+      "byte_size": 3250,
+      "code_references": [
+        {
+          "path": "src/techresearch/supportlab_downstream.py",
+          "sha256": "ccec6d50fc46b81fb68ece1957921613d1b2a3cc0c476ae05bff9fb99ded24d5"
+        },
+        {
+          "path": "src/techresearch/supportlab_tasks.py",
+          "sha256": "8dbe3f7b86aa59ebe738f1eaade693651ec48e25f958e610290d3007fe25f71e"
+        },
+        {
+          "path": "src/techresearch/supportlab_probes.py",
+          "sha256": "673fe603683e02281a8b8eb6fc10864399fb39227e2ad70d7524b64389ccb847"
+        },
+        {
+          "path": "src/techresearch/supportlab_config.py",
+          "sha256": "783ebbebfff3f8199b549dc0009f1efa2228b33ecce2ce81e972594ff9cf6aee"
+        }
+      ]
+    },
+    {
+      "source_id": "read-only-observation-policy",
+      "source_type": "project_manual",
+      "component": "SupportLab",
+      "version": "manual-1",
+      "uri": "support-manual://supportlab/read-only-observation-policy",
+      "title": "SupportLab 只读观察与证据使用政策",
+      "path": "read-only-observation-policy.md",
+      "media_type": "text/markdown",
+      "license_or_attribution": "Project-authored SupportAgent documentation",
+      "raw_sha256": "228536c03b858d4c40e84fe19dfa8b887e76fc06c6034ef74e39942d5c114885",
+      "byte_size": 3298,
+      "code_references": [
+        {
+          "path": "src/techresearch/support/diagnostic_contracts.py",
+          "sha256": "e24d64a0390cd469af4f5a3c591928a425bd1000fdfbd6d69e4d0324bfba210a"
+        },
+        {
+          "path": "src/techresearch/support/diagnostic_mcp.py",
+          "sha256": "a2888cf1c2fb567376ffd20368df6d88fd0592278536802597a4f63cabf5e18a"
+        },
+        {
+          "path": "src/techresearch/supportlab_probes.py",
+          "sha256": "673fe603683e02281a8b8eb6fc10864399fb39227e2ad70d7524b64389ccb847"
+        },
+        {
+          "path": "src/techresearch/support/observation_packages.py",
+          "sha256": "a542dbbd908537155f67da1d62baebc67520d1c82fa24ff78ce654bdd0d84120"
+        }
+      ]
+    }
+  ]
+}

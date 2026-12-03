@@ -1,0 +1,823 @@
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { Alert, App, Button, Drawer, Empty, Input, Layout, List, Space, Tag } from "antd";
+import { ArrowUpOutlined, BookOutlined, DownloadOutlined, FileSearchOutlined, FormOutlined, MenuOutlined, MessageOutlined, ReloadOutlined, SearchOutlined, StopOutlined, UploadOutlined } from "@ant-design/icons";
+import { SupportRunStream, type SupportRunEvent } from "./support-stream";
+import { token } from "./client";
+import { projectSupportEvent, type Message, type Snapshot, type Citation, type ConfirmedContext } from "./support-projection";
+import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+
+const AssistantMarkdown = memo(function AssistantMarkdown({ content }: { content: string }) {
+  return (
+    <div className="support-markdown">
+      <Markdown
+        remarkPlugins={[remarkGfm]}
+        skipHtml
+        disallowedElements={["img"]}
+        components={{
+          a: ({ href, children }) => href
+            ? <a href={href} target="_blank" rel="noreferrer">{children}</a>
+            : <>{children}</>,
+          table: ({ children }) => <div className="support-markdown-table"><table>{children}</table></div>,
+        }}
+      >{content}</Markdown>
+    </div>
+  );
+});
+
+function BrandMark() {
+  return (
+    <svg className="support-brand-mark" width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <rect x="3.5" y="3.5" width="17" height="17" rx="4.5" stroke="currentColor" strokeWidth="1.6" />
+      <path d="M8 9.25h8M8 12.75h5.25M8 16.25h3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+      <circle cx="16.25" cy="15.75" r="2" fill="currentColor" />
+    </svg>
+  );
+}
+type Conversation = { id: string; title: string; created_at: string };
+type Source = { id: string; title: string; uri: string; current_version_id?: string | null };
+type SourceArtifact = { id: string; kind: string; media_type?: string; byte_size?: number; sha256?: string };
+type SourceVersion = { id: string; status: string; is_current?: boolean; artifacts?: SourceArtifact[]; page_count?: number | null };
+type SourcePreview = { source: Source; version: SourceVersion; document?: { body?: string; blocks?: unknown[]; [key: string]: unknown }; artifact?: SourceArtifact };
+type SearchHit = { chunk_id: string; title?: string; uri?: string; text: string; start: number; end: number; page?: number | null; citation?: { quote?: string; start?: number; end?: number } };
+type IngestionJob = { job_id: string; status: string; error_code?: string | null };
+const uploadMediaTypes: Record<string, string> = {
+  md: "text/markdown",
+  markdown: "text/markdown",
+  txt: "text/plain",
+  html: "text/html",
+  htm: "text/html",
+};
+
+function isBuiltinSample(uri?: string) {
+  return uri?.startsWith("sample://") === true;
+}
+class SupportApiError extends Error {
+  constructor(message: string, readonly status: number) { super(message); }
+}
+type DisplayTool = { id: string; title: string; detail: string; status: string };
+type RecoveryOperation = "retry" | "resume";
+type RecoveryRequest = {
+  conversationId: string;
+  runId: string;
+  operation: RecoveryOperation;
+  body: { client_request_id: string; expected_attempt?: number };
+};
+type RecoveryAccepted = {
+  conversation_id: string;
+  run_id: string;
+  client_request_id: string;
+  parent_run_id?: string;
+  from_attempt?: number;
+  target_attempt?: number;
+  accepted_seq?: number;
+};
+const finishedStatuses = ["completed", "partial", "failed", "cancelled", "timed_out", "awaiting_input"];
+async function supportApi<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const response = await fetch("/api/v2" + path, {
+    ...options,
+    cache: "no-store",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: "Bearer " + token(),
+      ...options.headers,
+    },
+  });
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({ detail: "请求失败" }));
+    throw new SupportApiError(typeof body.detail === "string" ? body.detail : "请求失败", response.status);
+  }
+  return response.json() as Promise<T>;
+}
+
+function snapshotError(value: Snapshot): string {
+  const run = value.runs.at(-1);
+  if (!run) return "";
+  if (run.status === "partial" && run.gaps?.length && !value.messages.some((item) => item.run_id === run.id && item.role === "assistant" && item.content)) {
+    return `部分完成：${run.gaps.join("；")}`;
+  }
+  if (!run.error || !["failed", "timed_out"].includes(run.status)) return "";
+  if (run.error.message?.includes("缺少 DASHSCOPE_API_KEY")) return "模型服务暂不可用，请稍后重试。";
+  return `${run.status === "timed_out" ? "运行超时" : "运行失败"}：${run.error.type || "UnknownError"}：${run.error.message || "后台运行失败"}`;
+}
+
+export default function SupportWorkbench() {
+  const { message: toast } = App.useApp();
+  const [logged, setLogged] = useState(Boolean(token()));
+  const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const sidebarToggleRef = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
+  const [sources, setSources] = useState<Source[]>([]);
+  const [sourcePreview, setSourcePreview] = useState<SourcePreview>();
+  const [originalUrl, setOriginalUrl] = useState<string>();
+  const [sourceBusy, setSourceBusy] = useState(false);
+  const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
+  const [searchBusy, setSearchBusy] = useState(false);
+  const [current, setCurrent] = useState<Conversation>();
+  const [snapshot, renderSnapshot] = useState<Snapshot>();
+  const snapshotRef = useRef<Snapshot | undefined>(undefined);
+  const setSnapshot = useCallback((value: Snapshot | undefined | ((previous: Snapshot | undefined) => Snapshot | undefined)) => {
+    const next = typeof value === "function" ? value(snapshotRef.current) : value;
+    snapshotRef.current = next;
+    renderSnapshot(next);
+  }, []);
+  const [draft, setDraft] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [streamStatus, setStreamStatus] = useState<"connected" | "reconnecting" | "stopped">("stopped");
+  const [tools, setTools] = useState<DisplayTool[]>([]);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const uploadInputRef = useRef<HTMLInputElement>(null);
+  const [uploadBusy, setUploadBusy] = useState(false);
+  const [uploadNotice, setUploadNotice] = useState<{ text: string; error?: boolean }>();
+  const [citationOpen, setCitationOpen] = useState<Citation[]>([]);
+  const streamRef = useRef<SupportRunStream | undefined>(undefined);
+  const [uncertainSend, setUncertainSend] = useState(false);
+  const [pendingRecovery, setPendingRecovery] = useState<RecoveryRequest>();
+  const recoveryRequestRef = useRef<RecoveryRequest | undefined>(undefined);
+  const sendingRef = useRef(false);
+  const currentIdRef = useRef<string | undefined>(undefined);
+  currentIdRef.current = current?.id;
+  const snapshotRequestRef = useRef(0);
+  const epochRef = useRef(0);
+
+  function isCurrent(conversationId: string | undefined, epoch: number) {
+    return currentIdRef.current === conversationId && epochRef.current === epoch;
+  }
+
+  function beginEpoch() {
+    const epoch = ++epochRef.current;
+    ++snapshotRequestRef.current;
+    const retired = streamRef.current;
+    streamRef.current = undefined;
+    retired?.stop();
+    sendingRef.current = false;
+    setBusy(false);
+    setStreamStatus("stopped");
+    return epoch;
+  }
+  const submissionRef = useRef<{ conversationId: string; body: { content: string; client_message_id: string } } | undefined>(undefined);
+
+  const loadConversations = useCallback(async () => {
+    if (!token()) return;
+    const items = await supportApi<Conversation[]>("/conversations");
+    setConversations(items);
+    if (!current && items[0]) setCurrent(items[0]);
+  }, [current]);
+
+  const loadSources = useCallback(async () => {
+    if (!token()) return;
+    const items = await supportApi<Source[]>("/sources");
+    setSources(items);
+  }, []);
+
+  const loadSnapshot = useCallback(async (conversation: Conversation, epoch = beginEpoch(), preserveError = false) => {
+    if (!isCurrent(conversation.id, epoch)) return;
+    const request = ++snapshotRequestRef.current;
+    if (!preserveError) setError("");
+    try {
+      const value = await supportApi<Snapshot>(`/conversations/${conversation.id}/snapshot`);
+      if (!isCurrent(conversation.id, epoch) || request !== snapshotRequestRef.current) return;
+      if (value.conversation.id !== conversation.id) throw new Error("会话快照不匹配，请刷新后重试。");
+      setSnapshot(value);
+      if (!preserveError) setError(snapshotError(value));
+      setTools([]);
+      setToolsOpen(false);
+      const activeRun = [...value.runs].reverse().find((run) => ["queued", "running"].includes(run.status));
+      if (activeRun) startStream(activeRun.id, activeRun.last_seq || 0, conversation, epoch);
+      return value;
+    } catch (err) {
+      if (isCurrent(conversation.id, epoch) && request === snapshotRequestRef.current) {
+        setError(err instanceof Error ? err.message : "快照加载失败");
+      }
+    }
+  }, [setSnapshot]);
+
+  const applyEvent = useCallback((event: SupportRunEvent, stream: SupportRunStream) => {
+    const previous = snapshotRef.current;
+    if (!previous) return;
+    const projected = projectSupportEvent(previous, event);
+    if (!projected.accepted) return;
+    setSnapshot(projected.snapshot);
+    const payload = event.payload;
+    if (event.type.startsWith("tool.")) {
+      setTools((items) => [...items.filter((item) => item.id !== `${event.run_id}:${event.seq}`), {
+        id: `${event.run_id}:${event.seq}`,
+        title: String(payload.tool || payload.tool_name || "工具调用"),
+        detail: JSON.stringify(payload),
+        status: event.type.replace("tool.", ""),
+      }]);
+    }
+    if (projected.snapshot.runs.at(-1)?.id === event.run_id && (projected.error || event.type.startsWith("run."))) {
+      setError(snapshotError(projected.snapshot));
+    }
+    if (projected.terminal) {
+      stream.stop();
+      setStreamStatus("stopped");
+    }
+  }, [setSnapshot]);
+
+  function startStream(runId: string, afterSeq = 0, conversation?: Conversation, epoch = epochRef.current) {
+    streamRef.current?.stop();
+    const belongs = () => streamRef.current === stream && epochRef.current === epoch && (!conversation || currentIdRef.current === conversation.id);
+    const stream = new SupportRunStream(runId, {
+      onStatus: (status) => { if (belongs()) setStreamStatus(status); },
+      onEvent: (event) => { if (belongs() && event.run_id === runId) applyEvent(event, stream); },
+      onError: (failure) => {
+        if (!belongs()) return;
+        setError(failure.message);
+        if (failure.code === "unauthorized") {
+          sessionStorage.removeItem("techresearch_token");
+          window.dispatchEvent(new Event("session-expired"));
+        }
+      },
+      onCursorConflict: async () => {
+        if (!conversation || !belongs()) {
+          stream.stop();
+          return;
+        }
+        const request = ++snapshotRequestRef.current;
+        const value = await supportApi<Snapshot>(`/conversations/${conversation.id}/snapshot`);
+        if (!belongs() || request !== snapshotRequestRef.current) {
+          stream.stop();
+          return;
+        }
+        const run = value.runs.find((item) => item.id === runId);
+        const cursor = run?.last_seq;
+        if (value.conversation.id !== conversation.id || !run || typeof cursor !== "number" || !Number.isSafeInteger(cursor) || cursor < 0) return;
+        setSnapshot(value);
+        setError(snapshotError(value));
+        setTools([]);
+        setToolsOpen(false);
+        if (!["queued", "running"].includes(run.status)) stream.stop();
+        return cursor;
+      },
+      token: token(),
+      afterSeq,
+    });
+    streamRef.current = stream;
+    void stream.start().catch(() => { if (belongs()) setStreamStatus("stopped"); });
+  }
+
+  useEffect(() => {
+    const expired = () => { ++epochRef.current; ++snapshotRequestRef.current; setLogged(false); streamRef.current?.stop(); };
+    window.addEventListener("session-expired", expired);
+    return () => { ++epochRef.current; ++snapshotRequestRef.current; window.removeEventListener("session-expired", expired); streamRef.current?.stop(); };
+  }, []);
+
+  useEffect(() => {
+    if (!logged) return;
+    loadConversations().catch((err) => setError(err instanceof Error ? err.message : "会话加载失败"));
+    loadSources().catch((err) => setError(err instanceof Error ? err.message : "资料加载失败"));
+  }, [logged, loadConversations, loadSources]);
+
+  useEffect(() => {
+    if (!current) return;
+    setSnapshot(undefined);
+    setUncertainSend(false);
+    setDraft("");
+    setError("");
+    submissionRef.current = undefined;
+    recoveryRequestRef.current = undefined;
+    setPendingRecovery(undefined);
+    void loadSnapshot(current);
+  }, [current, loadSnapshot]);
+
+  function closeMobileSidebar() {
+    if (document.activeElement?.closest("#support-sidebar")) {
+      sidebarToggleRef.current?.focus();
+    }
+    setSidebarOpen(false);
+  }
+
+  async function createConversation() {
+    const conversationId = currentIdRef.current;
+    const epoch = epochRef.current;
+    setBusy(true);
+    try {
+      const result = await supportApi<Conversation>("/conversations", { method: "POST", body: JSON.stringify({ title: "新的技术研究" }) });
+      if (!isCurrent(conversationId, epoch)) return;
+      setConversations((items) => [result, ...items]);
+      setCurrent(result);
+      closeMobileSidebar();
+    } catch (err) {
+      if (isCurrent(conversationId, epoch)) setError(err instanceof Error ? err.message : "创建会话失败");
+    } finally { if (isCurrent(conversationId, epoch)) setBusy(false); }
+  }
+
+  async function send() {
+    if (!current || !snapshot || snapshot.conversation.id !== current.id || !draft.trim() || busy || sendingRef.current || recoveryRequestRef.current || snapshot.runs.some((run) => ["queued", "running"].includes(run.status))) return;
+    const conversation = current;
+    const submission = submissionRef.current?.conversationId === conversation.id ? submissionRef.current : {
+      conversationId: conversation.id,
+      body: { content: draft.trim(), client_message_id: crypto.randomUUID() },
+    };
+    const epoch = beginEpoch();
+    submissionRef.current = submission;
+    sendingRef.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await supportApi<{ run_id: string; message: Message; context_snapshot?: ConfirmedContext; context_revision?: number }>(`/conversations/${conversation.id}/messages`, { method: "POST", body: JSON.stringify(submission.body) });
+      if (!isCurrent(conversation.id, epoch)) return;
+      setSnapshot((previous) => previous?.conversation.id === conversation.id ? {
+        ...previous,
+        conversation: { ...previous.conversation, confirmed_context: result.context_snapshot ?? previous.conversation.confirmed_context, context_revision: result.context_revision ?? previous.conversation.context_revision },
+        messages: [...previous.messages.filter((item) => item.id !== result.message.id), { ...result.message, run_id: result.run_id, role: "user", content: submission.body.content }],
+        runs: [...previous.runs.filter((run) => run.id !== result.run_id), { id: result.run_id, status: "queued", attempt: 1, last_seq: 0, context_snapshot: result.context_snapshot, context_revision: result.context_revision }],
+      } : previous);
+      setDraft("");
+      setUncertainSend(false);
+      submissionRef.current = undefined;
+      startStream(result.run_id, 0, conversation, epoch);
+    } catch (err) {
+      if (!isCurrent(conversation.id, epoch)) return;
+      if (err instanceof SupportApiError && err.status === 409) {
+        submissionRef.current = undefined;
+        setUncertainSend(false);
+        setError("会话状态已变化。正在刷新，请稍后重新发送。");
+        await loadSnapshot(conversation, epoch, true);
+      } else {
+        const uncertain = !(err instanceof SupportApiError) || err.status >= 500;
+        if (!uncertain) submissionRef.current = undefined;
+        setUncertainSend(uncertain);
+        setError(uncertain ? "提交结果尚未确认，请重试发送以核对原提交。问题已保留。" : err instanceof Error ? err.message : "消息发送失败");
+        toast.error("消息发送失败，问题已保留");
+      }
+    } finally { if (isCurrent(conversation.id, epoch)) { sendingRef.current = false; setBusy(false); } }
+  }
+
+  async function cancel() {
+    const conversation = current;
+    const run = snapshotRef.current?.runs.slice().reverse().find((item) => ["queued", "running"].includes(item.status));
+    if (!run || !conversation) return;
+    const epoch = beginEpoch();
+    setBusy(true);
+    try {
+      await supportApi(`/runs/${run.id}/cancel`, { method: "POST" });
+      if (!isCurrent(conversation.id, epoch)) return;
+      setSnapshot((previous) => previous ? { ...previous, runs: previous.runs.map((item) => item.id === run.id ? { ...item, status: "cancelled" } : item) } : previous);
+    } catch (err) {
+      if (isCurrent(conversation.id, epoch)) {
+        setError(err instanceof Error ? err.message : "取消失败，请刷新后重试。");
+      }
+    } finally {
+      if (isCurrent(conversation.id, epoch)) setBusy(false);
+    }
+  }
+
+  async function recover(operation: RecoveryOperation) {
+    const conversation = current;
+    const view = snapshotRef.current;
+    if (!conversation || view?.conversation.id !== conversation.id || busy || sendingRef.current || uncertainSend) return;
+    const pending = recoveryRequestRef.current;
+    if (pending && (pending.conversationId !== conversation.id || pending.operation !== operation)) return;
+    const run = pending ? view.runs.find((item) => item.id === pending.runId) : view.runs.at(-1);
+    if (!run) return;
+    if (!pending) {
+      if (view.runs.some((item) => ["queued", "running"].includes(item.status))) return;
+      if (operation === "retry" && !finishedStatuses.includes(run.status)) return;
+      if (operation === "resume" && (!["failed", "partial", "timed_out"].includes(run.status) || !Number.isSafeInteger(run.attempt) || run.attempt !== 1)) return;
+    }
+    const request: RecoveryRequest = pending ?? {
+      conversationId: conversation.id, runId: run.id, operation,
+      body: { client_request_id: crypto.randomUUID(), ...(operation === "resume" ? { expected_attempt: run.attempt } : {}) },
+    };
+    const epoch = beginEpoch();
+    recoveryRequestRef.current = request;
+    setPendingRecovery(request);
+    sendingRef.current = true;
+    setBusy(true);
+    setError("");
+    try {
+      const accepted = await supportApi<RecoveryAccepted>(`/runs/${request.runId}/${operation}`, { method: "POST", body: JSON.stringify(request.body) });
+      if (!isCurrent(conversation.id, epoch)) return;
+      if (accepted.conversation_id !== conversation.id || accepted.client_request_id !== request.body.client_request_id || typeof accepted.run_id !== "string" || !accepted.run_id) throw new Error("无法确认执行请求的状态，请重试原操作。");
+      if (operation === "resume") {
+        if (accepted.run_id !== request.runId || accepted.from_attempt !== request.body.expected_attempt || accepted.target_attempt !== accepted.from_attempt! + 1 || !Number.isSafeInteger(accepted.accepted_seq) || accepted.accepted_seq! < 0) throw new Error("无法确认恢复授权，请重试原操作。");
+      } else if (accepted.parent_run_id !== request.runId || accepted.run_id === request.runId) {
+        throw new Error("无法确认重新尝试的运行，请重试原操作。");
+      }
+      // A 202 grants execution; only the persisted snapshot/run.started can
+      // establish the actual attempt. Never replay the previous terminal tail.
+      const snapshotRequest = ++snapshotRequestRef.current;
+      const value = await supportApi<Snapshot>(`/conversations/${conversation.id}/snapshot`);
+      if (!isCurrent(conversation.id, epoch) || snapshotRequest !== snapshotRequestRef.current) return;
+      const target = value.runs.find((item) => item.id === accepted.run_id);
+      const cursor = target?.last_seq;
+      if (value.conversation.id !== conversation.id || !target || typeof cursor !== "number" || !Number.isSafeInteger(cursor) || cursor < (operation === "resume" ? accepted.accepted_seq! : 0)) throw new Error("执行请求的会话状态暂未同步，请重试原操作。");
+      setSnapshot(value);
+      setError(snapshotError(value));
+      setTools([]);
+      setToolsOpen(false);
+      recoveryRequestRef.current = undefined;
+      setPendingRecovery(undefined);
+      if (["queued", "running"].includes(target.status)) startStream(target.id, cursor, conversation, epoch);
+    } catch (err) {
+      if (!isCurrent(conversation.id, epoch)) return;
+      const uncertain = !(err instanceof SupportApiError) || err.status >= 500;
+      if (!uncertain) {
+        recoveryRequestRef.current = undefined;
+        setPendingRecovery(undefined);
+      }
+      if (err instanceof SupportApiError && err.status === 409) {
+        setError(err.message);
+        await loadSnapshot(conversation, epoch, true);
+      } else {
+        setError(uncertain ? "提交结果尚未确认，请再次点击原操作核对；请求已保留。" : err instanceof Error ? err.message : "执行请求失败");
+      }
+    } finally {
+      if (isCurrent(conversation.id, epoch)) { sendingRef.current = false; setBusy(false); }
+    }
+  }
+
+  async function authenticate() {
+    if (!username.trim() || password.length < 1 || authBusy) return;
+    setAuthBusy(true);
+    setError("");
+    try {
+      const response = await fetch(`/api/v1/auth/${authMode}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ username: username.trim(), password }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok || typeof body.token !== "string") throw new Error(typeof body.detail === "string" ? body.detail : "登录失败");
+      sessionStorage.setItem("techresearch_token", body.token);
+      setLogged(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "登录失败");
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function uploadDocument(file: File) {
+    if (uploadBusy) return;
+    setUploadBusy(true);
+    setUploadNotice(undefined);
+    try {
+      const extension = file.name.toLowerCase().split(".").at(-1) || "";
+      const mediaType = Object.hasOwn(uploadMediaTypes, extension) ? uploadMediaTypes[extension] : undefined;
+      if (!mediaType) throw new Error("请选择 Markdown、TXT 或 HTML 文档。");
+      if (file.size === 0 || file.size > 20 * 1024 * 1024) throw new Error("文档须含有内容，大小不得超过 20 MiB。");
+      const bytes = await file.arrayBuffer();
+      let content: string;
+      try {
+        content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+      } catch {
+        throw new Error("请选择以 UTF-8 编码保存的文档。");
+      }
+      if (!content.trim()) throw new Error("文档须含有内容。");
+      let job = await supportApi<IngestionJob>("/sources", {
+        method: "POST",
+        headers: { "Idempotency-Key": crypto.randomUUID() },
+        body: JSON.stringify({
+          uri: "local:" + encodeURIComponent(file.name),
+          title: file.name,
+          text: content,
+          media_type: mediaType,
+        }),
+      });
+      setUploadNotice({ text: `正在解析 ${file.name}` });
+      const terminalStatuses = ["ready", "deduplicated", "failed", "cancelled"];
+      for (let attempt = 0; attempt < 30 && !terminalStatuses.includes(job.status); attempt += 1) {
+        job = await supportApi<IngestionJob>(`/ingestions/${job.job_id}`);
+        if (!terminalStatuses.includes(job.status) && attempt < 29) {
+          await new Promise((resolve) => window.setTimeout(resolve, 1000));
+        }
+      }
+      if (job.status === "failed" || job.status === "cancelled") {
+        throw new Error(job.error_code ? `文档解析失败（${job.error_code}）` : "文档解析未完成，请重试。");
+      }
+      await loadSources();
+      setUploadNotice({
+        text: terminalStatuses.includes(job.status) ? `已导入 ${file.name}` : `已提交 ${file.name}，仍在解析`,
+      });
+    } catch (err) {
+      setUploadNotice({ text: err instanceof Error ? err.message : "文档导入失败", error: true });
+    } finally {
+      setUploadBusy(false);
+    }
+  }
+
+  async function openSource(source: Source) {
+    setSourceBusy(true);
+    setError("");
+    try {
+      if (originalUrl) {
+        URL.revokeObjectURL(originalUrl);
+        setOriginalUrl(undefined);
+      }
+      const versions = await supportApi<SourceVersion[]>(`/sources/${source.id}/versions`);
+      const version = versions.find((item) => item.is_current) || versions[0];
+      if (!version) throw new Error("资料尚未生成版本");
+      const parsed = version.artifacts?.find((item) => item.kind === "parsed");
+      if (!parsed) {
+        setSourcePreview({ source, version });
+        return;
+      }
+      const result = await supportApi<{ artifact: SourceArtifact; document: SourcePreview["document"] }>(`/sources/${source.id}/artifacts/${parsed.id}`);
+      setSourcePreview({ source, version, artifact: result.artifact, document: result.document });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "资料预览失败");
+    } finally {
+      setSourceBusy(false);
+    }
+  }
+
+  async function openOriginal() {
+    if (!sourcePreview) return;
+    setSourceBusy(true);
+    setError("");
+    try {
+      const response = await fetch(`/api/v2/sources/${sourcePreview.source.id}/versions/${sourcePreview.version.id}/original`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${token()}` },
+      });
+      if (!response.ok) throw new Error("原始文件读取失败");
+      if (originalUrl) URL.revokeObjectURL(originalUrl);
+      setOriginalUrl(URL.createObjectURL(await response.blob()));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "原始文件读取失败");
+    } finally {
+      setSourceBusy(false);
+    }
+  }
+
+  function closeSourcePreview() {
+    if (originalUrl) URL.revokeObjectURL(originalUrl);
+    setOriginalUrl(undefined);
+    setSourcePreview(undefined);
+  }
+
+  async function searchSources(value: string) {
+    const query = value.trim();
+    if (!query) {
+      setSearchHits([]);
+      return;
+    }
+    setSearchBusy(true);
+    setError("");
+    try {
+      const versionIds = sources.flatMap((source) =>
+        !isBuiltinSample(source.uri) && source.current_version_id ? [source.current_version_id] : []);
+      const hits = await supportApi<SearchHit[]>("/search", {
+        method: "POST",
+        body: JSON.stringify({
+          query,
+          scheme: "keyword",
+          limit: 8,
+          ...(sources.some((source) => isBuiltinSample(source.uri)) && versionIds.length <= 100
+            ? { version_ids: versionIds }
+            : {}),
+        }),
+      });
+      setSearchHits(hits.filter((hit) => !isBuiltinSample(hit.uri)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "检索失败");
+    } finally {
+      setSearchBusy(false);
+    }
+  }
+
+  function exportConversation() {
+    if (!snapshot) return;
+    const markdown = [`# ${snapshot.conversation.title}`, "", ...snapshot.messages.map((item) => `## ${item.role === "user" ? "用户" : "SupportAgent"}\n\n${item.content}\n${item.citations?.map((citation, index) => `\n> [${citation.id || index + 1}] ${citation.quote}`).join("") || ""}`)].join("\n");
+    const url = URL.createObjectURL(new Blob([markdown], { type: "text/markdown;charset=utf-8" }));
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `${snapshot.conversation.title || "support-agent"}.md`;
+    anchor.click();
+    URL.revokeObjectURL(url);
+  }
+
+  async function exportReport(format: "md" | "html") {
+    const run = snapshot?.runs.at(-1);
+    if (!run || !snapshot || busy || !finishedStatuses.includes(run.status)) {
+      toast.warning("没有可导出的已完成运行");
+      return;
+    }
+    const conversationId = snapshot.conversation.id;
+    const epoch = epochRef.current;
+    setBusy(true);
+    try {
+      const report = await supportApi<{ markdown: string; html: string }>(`/runs/${run.id}/reports`, {
+        method: "POST",
+        body: JSON.stringify({ operation_key: `workbench:${run.id}:attempt:${run.attempt ?? 1}:report` }),
+      });
+      if (!isCurrent(conversationId, epoch)) return;
+      const content = format === "md" ? report.markdown : report.html;
+      const mime = format === "md" ? "text/markdown;charset=utf-8" : "text/html;charset=utf-8";
+      const url = URL.createObjectURL(new Blob([content], { type: mime }));
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = `${snapshot.conversation.title || "support-report"}.${format}`;
+      anchor.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      if (!isCurrent(conversationId, epoch)) return;
+      setError(err instanceof Error ? err.message : "报告导出失败");
+      toast.error("报告导出失败");
+    } finally {
+      if (isCurrent(conversationId, epoch)) setBusy(false);
+    }
+  }
+
+  if (!logged) {
+    return (
+      <main className="support-login">
+        <section className="support-auth-card">
+          <div className="support-auth-brand">
+            <BrandMark />
+            <span>SupportAgent</span>
+          </div>
+          <h1>{authMode === "login" ? "登录工作区" : "创建工作区"}</h1>
+          <p className="support-auth-sub">会话、资料和引用只对你的账户可见。</p>
+          <form onSubmit={(event) => { event.preventDefault(); void authenticate(); }}>
+            <div className="support-auth-fields">
+              <div className="support-field">
+                <label htmlFor="support-username">用户名</label>
+                <Input id="support-username" size="large" value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" required />
+              </div>
+              <div className="support-field">
+                <label htmlFor="support-password">密码</label>
+                <Input.Password id="support-password" size="large" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={authMode === "login" ? "current-password" : "new-password"} required />
+              </div>
+            </div>
+            <Button type="primary" htmlType="submit" size="large" block loading={authBusy} aria-label={authMode === "login" ? "登录" : "创建账户"}>{authMode === "login" ? "登录" : "创建账户"}</Button>
+          </form>
+          <Button type="link" className="support-auth-switch" onClick={() => setAuthMode((mode) => mode === "login" ? "register" : "login")}>{authMode === "login" ? "首次使用，创建账户" : "已有账户，去登录"}</Button>
+          {error && <Alert type="error" showIcon message={error} />}
+        </section>
+      </main>
+    );
+  }
+
+  const activeRun = snapshot?.runs.slice().reverse().find((run) => ["queued", "running"].includes(run.status));
+  const latestRun = snapshot?.runs.at(-1);
+  const canRetry = Boolean(latestRun && finishedStatuses.includes(latestRun.status)) || pendingRecovery?.operation === "retry";
+  const canResume = Boolean(latestRun && ["failed", "partial", "timed_out"].includes(latestRun.status) && latestRun.attempt === 1) || pendingRecovery?.operation === "resume";
+  const awaitingInput = snapshot?.runs.slice(-1)[0]?.status === "awaiting_input";
+  const statusTone = streamStatus === "connected" ? "live" : streamStatus === "reconnecting" ? "warn" : awaitingInput ? "wait" : "idle";
+  const statusLabel = streamStatus === "connected" ? "实时连接" : streamStatus === "reconnecting" ? "正在重连" : awaitingInput ? "等待补充信息" : "已停止";
+  const emptyThread = (!current || snapshot?.conversation.id === current.id) && !snapshot?.messages.length;
+  const promptHome = emptyThread && !activeRun && !error && !searchHits.length;
+  const visibleSources = sources.filter((source) => !isBuiltinSample(source.uri))
+    .sort((first, second) => first.title.localeCompare(second.title, "zh-CN"));
+  return (
+    <Layout className={`support-layout${sidebarOpen ? " is-sidebar-open" : ""}`}>
+      <div className="support-mobile-bar">
+        <div className="support-brand"><BrandMark /><strong>SupportAgent</strong></div>
+        <Button
+          ref={sidebarToggleRef}
+          aria-controls="support-sidebar"
+          aria-expanded={sidebarOpen}
+          icon={<MenuOutlined />}
+          onClick={() => setSidebarOpen((open) => !open)}
+        >会话与资料</Button>
+      </div>
+      <Layout.Sider
+        id="support-sidebar"
+        width={250}
+        className="support-sidebar"
+        onKeyDown={(event) => {
+          if (event.key === "Escape" && sidebarOpen) closeMobileSidebar();
+        }}
+      >
+        <div className="support-brand">
+          <BrandMark />
+          <strong>SupportAgent</strong>
+        </div>
+        <div className="support-sidebar-actions">
+          <Button type="text" block aria-label="新建会话" icon={<FormOutlined />} loading={busy} onClick={createConversation}>新建会话</Button>
+          <Button
+            type="text"
+            block
+            icon={<UploadOutlined aria-hidden="true" />}
+            aria-label="上传文档"
+            loading={uploadBusy}
+            title="支持 Markdown、TXT 和 HTML，单份最大 20 MiB"
+            onClick={() => uploadInputRef.current?.click()}
+          >上传文档</Button>
+        </div>
+        <input
+          ref={uploadInputRef}
+          type="file"
+          hidden
+          aria-label="选择要上传的文档"
+          accept=".md,.markdown,.txt,.html,.htm"
+          onChange={(event) => {
+            const file = event.currentTarget.files?.[0];
+            event.currentTarget.value = "";
+            if (file) void uploadDocument(file);
+          }}
+        />
+        {uploadNotice && <p
+          className={`support-upload-notice${uploadNotice.error ? " is-error" : ""}`}
+          role={uploadNotice.error ? "alert" : "status"}
+        >{uploadNotice.text}</p>}
+        <section className="support-search" aria-label="资料检索">
+          <Input.Search aria-label="检索资料" placeholder="检索资料" enterButton={<span aria-label="检索"><SearchOutlined aria-hidden="true" /></span>} loading={searchBusy} onSearch={(value) => void searchSources(value)} />
+        </section>
+        <section className="support-conversations-wrap">
+          <div className="support-section-head">
+            <h2>会话历史</h2>
+          </div>
+          <List className="support-conversations" dataSource={conversations} locale={{ emptyText: "还没有会话" }} renderItem={(item) => (
+            <List.Item className={current?.id === item.id ? "selected" : ""}>
+              <button type="button" title={item.title} aria-current={current?.id === item.id ? "true" : undefined} onClick={() => {
+                setCurrent(item);
+                closeMobileSidebar();
+              }}><MessageOutlined aria-hidden="true" /><span>{item.title}</span></button>
+            </List.Item>
+          )} />
+        </section>
+        <section className="support-sources" aria-label="文档库">
+          <div className="support-section-head">
+            <h2>文档库</h2>
+          </div>
+          <List dataSource={visibleSources} locale={{ emptyText: "暂无文档" }} loading={sourceBusy} renderItem={(item) => (
+            <List.Item>
+              <button type="button" title={item.title} aria-label={item.title} onClick={() => void openSource(item)}><BookOutlined aria-hidden="true" /><span>{item.title}</span></button>
+            </List.Item>
+          )} />
+        </section>
+      </Layout.Sider>
+      <Layout.Content className="support-content">
+        <header className="support-header">
+          <div className="support-header-title">
+            <h1>{current?.title || "技术支持工作台"}</h1>
+          </div>
+          <Space wrap size={4} className="support-header-actions">
+            {current && <span className={`support-status-pill is-${statusTone}`} role="status">
+              <span className="support-status-dot" aria-hidden="true" />
+              <span>{statusLabel}</span>
+            </span>}
+            <Button type="text" aria-label="导出对话" title="导出对话" icon={<DownloadOutlined />} disabled={!snapshot?.messages.length} onClick={exportConversation} />
+            <Button type="text" aria-label="下载 Markdown 报告" title="下载 Markdown 报告" aria-busy={busy} disabled={busy || !snapshot?.messages.length} onClick={() => void exportReport("md")}>MD</Button>
+            <Button type="text" aria-label="下载 HTML 报告" title="下载 HTML 报告" aria-busy={busy} disabled={busy || !snapshot?.messages.length} onClick={() => void exportReport("html")}>HTML</Button>
+            <Button type="text" aria-label="刷新会话" title="刷新会话" icon={<ReloadOutlined />} disabled={!current} onClick={() => { if (current) void loadSnapshot(current); }} />
+          </Space>
+        </header>
+        <div className={`support-sheet-body${promptHome ? " is-prompt-home" : ""}`}>
+          <div className="support-sheet-scroll">
+            {error && <Alert className="support-alert" type="error" showIcon closable onClose={() => setError("")} message={error} />}
+            {searchHits.length > 0 && (
+              <section className="support-search-results" aria-label="检索命中">
+                <div className="support-search-results-head">
+                  <h2>检索命中（<span className="num">{searchHits.length}</span>）</h2>
+                  <Button type="text" size="small" onClick={() => setSearchHits([])}>收起</Button>
+                </div>
+                {searchHits.map((hit) => <article key={hit.chunk_id}><strong>{hit.title || "资料"}</strong><p>{hit.text}</p><small className="num">{hit.start}:{hit.end}{hit.page ? ` · 第 ${hit.page} 页` : ""}</small></article>)}
+              </section>
+            )}
+            <section className="support-thread" aria-label="对话内容">
+              {emptyThread && (
+                <div className="support-empty-guide">
+                  <h2>{current ? "你想了解或排查什么？" : "开始一个技术会话"}</h2>
+                  {!current && <Button type="default" icon={<FormOutlined />} aria-label="开始新会话" loading={busy} onClick={createConversation}>新建会话</Button>}
+                </div>
+              )}
+              {snapshot?.messages.map((item) => (
+                <article key={item.id} className={`support-message ${item.role}`}>
+                  <div className="support-message-meta">
+                    <span className="support-role">{item.role === "user" ? "你" : <><BrandMark />SupportAgent</>}</span>
+                    {item.status === "partial" && <Tag color="orange">部分完成</Tag>}
+                  </div>
+                  {item.role === "assistant"
+                    ? <AssistantMarkdown content={item.content || "正在生成…"} />
+                    : <p>{item.content}</p>}
+                  {item.citations?.length ? <div className="support-message-actions"><Button type="default" size="small" icon={<FileSearchOutlined />} aria-label="查看引用" onClick={() => setCitationOpen(item.citations || [])}>查看引用（{item.citations.length}）</Button></div> : null}
+                </article>
+              ))}
+              {tools.length > 0 && <section className="support-tools"><button type="button" className="support-tools-toggle" onClick={() => setToolsOpen((value) => !value)}>工具调用（{tools.length}）{toolsOpen ? " ▲" : " ▼"}</button>{toolsOpen && tools.map((item) => <div key={item.id} className="support-tool"><strong>{item.title}</strong><Tag>{item.status}</Tag><pre>{item.detail}</pre></div>)}</section>}
+            </section>
+          </div>
+          <div className="support-composer-dock">
+            <footer className="support-composer">
+              <Input.TextArea aria-label="输入问题" variant="borderless" value={draft} readOnly={uncertainSend || busy || Boolean(pendingRecovery)} onChange={(event) => setDraft(event.target.value)} onPressEnter={(event) => { if (!event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} placeholder={current ? "输入技术问题，或补充诊断线索" : "新建会话后输入问题"} autoSize={{ minRows: 2, maxRows: 5 }} />
+              <div className="support-composer-bar">
+                <span className="support-composer-tip">Enter 发送 · Shift+Enter 换行</span>
+                <Space wrap className="support-composer-actions">
+                  {canRetry && <Button aria-label="重新尝试" disabled={busy || uncertainSend || (Boolean(activeRun) && !pendingRecovery) || (Boolean(pendingRecovery) && pendingRecovery?.operation !== "retry")} onClick={() => void recover("retry")}>重新尝试</Button>}
+                  {canResume && <Button aria-label="继续原运行" disabled={busy || uncertainSend || (Boolean(activeRun) && !pendingRecovery) || (Boolean(pendingRecovery) && pendingRecovery?.operation !== "resume")} onClick={() => void recover("resume")}>继续原运行</Button>}
+                  <Button type="text" danger={Boolean(activeRun)} icon={<StopOutlined />} disabled={!activeRun || busy} onClick={cancel} aria-label="取消运行" title="取消运行" />
+                  <Button type="primary" shape="circle" className="support-send" icon={<ArrowUpOutlined />} aria-label="发送" title="发送" onClick={send} loading={busy} disabled={!draft.trim() || !current || !snapshot || Boolean(activeRun) || Boolean(pendingRecovery)} />
+                </Space>
+              </div>
+            </footer>
+          </div>
+        </div>
+      </Layout.Content>
+      <Drawer title="引用" width="min(520px, 100vw)" open={citationOpen.length > 0} onClose={() => setCitationOpen([])}><div className="support-citations">{citationOpen.map((citation, index) => <article key={`${citation.id || index}-${citation.quote}`}><strong>{citation.id || `[${index + 1}]`} {citation.title || "来源"}</strong>{citation.page ? <small>第 {citation.page} 页</small> : null}<blockquote>{citation.quote}</blockquote>{citation.uri && <a href={citation.uri} target="_blank" rel="noreferrer">打开来源</a>}</article>)}</div></Drawer>
+      <Drawer title={sourcePreview?.source.title || "资料预览"} width="min(560px, 100vw)" open={Boolean(sourcePreview)} onClose={closeSourcePreview}>
+        {sourcePreview && <div className="support-source-preview"><Tag color={sourcePreview.version.status === "ready" ? "green" : "orange"}>{sourcePreview.version.id} · {sourcePreview.version.status}</Tag><p className="secondary">{sourcePreview.source.uri}</p>{sourcePreview.version.artifacts?.some((item) => item.kind === "original") && <Button loading={sourceBusy} onClick={() => void openOriginal()} aria-label="打开原始文件">打开原始文件</Button>}{sourcePreview.document?.body ? <pre>{sourcePreview.document.body}</pre> : <Empty description="该版本尚无解析正文" />}{originalUrl && sourcePreview.version.artifacts?.find((item) => item.kind === "original")?.media_type === "application/pdf" && <iframe title="原始文件预览" src={originalUrl} className="support-original-preview" />}{originalUrl && sourcePreview.version.artifacts?.find((item) => item.kind === "original")?.media_type !== "application/pdf" && <a href={originalUrl} download={`${sourcePreview.source.title || "source"}-original`}>下载原始文件</a>}</div>}
+      </Drawer>
+    </Layout>
+  );
+}

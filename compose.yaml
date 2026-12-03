@@ -1,0 +1,79 @@
+name: techresearch
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: research
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-research}
+      POSTGRES_DB: research
+    ports: ["127.0.0.1:55433:5432"]
+    volumes: ["research_pg:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U research -d research"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    ports: ["127.0.0.1:56380:6379"]
+    volumes: ["research_redis:/data"]
+    command: ["redis-server", "--appendonly", "yes"]
+  migrate:
+    build: .
+    image: techresearch-backend:local
+    env_file: .env
+    environment: &backend_env
+      DATABASE_URL: postgresql+psycopg://research:${POSTGRES_PASSWORD:-research}@postgres:5432/research
+      REDIS_URL: redis://redis:6379/0
+      DATA_DIR: /app/data/raw
+    depends_on:
+      postgres: {condition: service_healthy}
+    command: ["sh", "-c", "alembic upgrade head && python -m techresearch.cli init-checkpoints"]
+  api:
+    image: techresearch-backend:local
+    env_file: .env
+    environment: *backend_env
+    ports: ["127.0.0.1:18100:8000"]
+    volumes:
+      - "./data/raw:/app/data/raw"
+      - "./data/support-agent:/app/data/support-agent"
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_started}
+    restart: unless-stopped
+  worker:
+    image: techresearch-backend:local
+    env_file: .env
+    environment: *backend_env
+    volumes:
+      - "./data/raw:/app/data/raw"
+      - "./data/support-agent:/app/data/support-agent"
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_started}
+    command: ["celery", "-A", "techresearch.worker:celery", "worker", "--loglevel=INFO", "--concurrency=2"]
+    restart: unless-stopped
+  beat:
+    image: techresearch-backend:local
+    env_file: .env
+    environment: *backend_env
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_started}
+    command: ["celery", "-A", "techresearch.worker:celery", "beat", "--loglevel=INFO", "--schedule=/tmp/celerybeat-schedule"]
+    restart: unless-stopped
+  recovery:
+    image: techresearch-backend:local
+    environment: *backend_env
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+    command: ["python", "-m", "techresearch.support.monitor"]
+    restart: unless-stopped
+  web:
+    build: ./web
+    ports: ["127.0.0.1:15173:80"]
+    depends_on: [api]
+    restart: unless-stopped
+volumes:
+  research_pg:
+  research_redis:
