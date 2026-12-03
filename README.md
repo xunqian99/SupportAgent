@@ -1,4 +1,4 @@
-# SupportAgent
+#                                                             SupportAgent
 
 面向技术支持与排障场景的 **可核验 RAG + 只读 MCP 诊断 Agent**。基于 **FastAPI · LangGraph · PostgreSQL/pgvector · Celery/Redis · MCP · React/TypeScript** 构建，提供从文档结构化解析、混合检索与精准溯源，到多轮上下文压缩、有界工具调用与断线可重放流式输出的全链路实现。
 
