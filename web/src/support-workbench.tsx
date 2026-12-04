@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { Alert, App, Button, Drawer, Empty, Input, Layout, List, Space, Tag } from "antd";
-import { ArrowUpOutlined, BookOutlined, DownloadOutlined, FileSearchOutlined, FormOutlined, MenuOutlined, MessageOutlined, ReloadOutlined, SearchOutlined, StopOutlined, UploadOutlined } from "@ant-design/icons";
+import { ArrowUpOutlined, BookOutlined, CheckOutlined, CloseOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, FileSearchOutlined, FormOutlined, MenuOutlined, MessageOutlined, ReloadOutlined, SearchOutlined, StopOutlined, UploadOutlined } from "@ant-design/icons";
 import { SupportRunStream, type SupportRunEvent } from "./support-stream";
 import { token } from "./client";
 import { projectSupportEvent, type Message, type Snapshot, type Citation, type ConfirmedContext } from "./support-projection";
@@ -47,6 +47,7 @@ const uploadMediaTypes: Record<string, string> = {
   txt: "text/plain",
   html: "text/html",
   htm: "text/html",
+  pdf: "application/pdf",
 };
 
 function isBuiltinSample(uri?: string) {
@@ -74,14 +75,15 @@ type RecoveryAccepted = {
 };
 const finishedStatuses = ["completed", "partial", "failed", "cancelled", "timed_out", "awaiting_input"];
 async function supportApi<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const headers = new Headers(options.headers);
+  headers.set("Authorization", "Bearer " + token());
+  if (!(options.body instanceof FormData) && !headers.has("Content-Type")) {
+    headers.set("Content-Type", "application/json");
+  }
   const response = await fetch("/api/v2" + path, {
     ...options,
     cache: "no-store",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: "Bearer " + token(),
-      ...options.headers,
-    },
+    headers,
   });
   if (!response.ok) {
     const body = await response.json().catch(() => ({ detail: "请求失败" }));
@@ -105,12 +107,19 @@ export default function SupportWorkbench() {
   const { message: toast } = App.useApp();
   const [logged, setLogged] = useState(Boolean(token()));
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [editingConversationId, setEditingConversationId] = useState<string>();
+  const [editingTitle, setEditingTitle] = useState("");
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [confirmDeleteConversationId, setConfirmDeleteConversationId] = useState<string>();
+  const [deletingConversationId, setDeletingConversationId] = useState<string>();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const sidebarToggleRef = useRef<HTMLButtonElement | HTMLAnchorElement>(null);
   const [sources, setSources] = useState<Source[]>([]);
   const [sourcePreview, setSourcePreview] = useState<SourcePreview>();
   const [originalUrl, setOriginalUrl] = useState<string>();
   const [sourceBusy, setSourceBusy] = useState(false);
+  const [confirmDeleteSourceId, setConfirmDeleteSourceId] = useState<string>();
+  const [deletingSourceId, setDeletingSourceId] = useState<string>();
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
   const [searchBusy, setSearchBusy] = useState(false);
   const [current, setCurrent] = useState<Conversation>();
@@ -166,8 +175,8 @@ export default function SupportWorkbench() {
     if (!token()) return;
     const items = await supportApi<Conversation[]>("/conversations");
     setConversations(items);
-    if (!current && items[0]) setCurrent(items[0]);
-  }, [current]);
+    if (!currentIdRef.current && items[0]) setCurrent(items[0]);
+  }, []);
 
   const loadSources = useCallback(async () => {
     if (!token()) return;
@@ -309,6 +318,78 @@ export default function SupportWorkbench() {
     } finally { if (isCurrent(conversationId, epoch)) setBusy(false); }
   }
 
+  function startRename(item: Conversation) {
+    setConfirmDeleteConversationId(undefined);
+    setEditingConversationId(item.id);
+    setEditingTitle(item.title);
+  }
+
+  function cancelRename() {
+    setEditingConversationId(undefined);
+    setEditingTitle("");
+  }
+
+  async function submitRename(item: Conversation) {
+    const nextTitle = editingTitle.trim();
+    if (!nextTitle) {
+      setError("会话名称不能为空。");
+      return;
+    }
+    if (nextTitle === item.title) {
+      cancelRename();
+      return;
+    }
+    if (renameBusy) return;
+    setRenameBusy(true);
+    setError("");
+    try {
+      const updated = await supportApi<Conversation>(`/conversations/${item.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ title: nextTitle }),
+      });
+      setConversations((items) => items.map((entry) => entry.id === item.id ? { ...entry, title: updated.title } : entry));
+      setSnapshot((previous) => previous?.conversation.id === item.id ? {
+        ...previous,
+        conversation: { ...previous.conversation, title: updated.title },
+      } : previous);
+      cancelRename();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "会话重命名失败");
+    } finally {
+      setRenameBusy(false);
+    }
+  }
+
+  async function deleteConversation(item: Conversation) {
+    if (deletingConversationId) return;
+    setDeletingConversationId(item.id);
+    setError("");
+    try {
+      await supportApi<{ id: string; deleted: boolean }>(`/conversations/${item.id}`, { method: "DELETE" });
+      const remaining = conversations.filter((entry) => entry.id !== item.id);
+      setConversations(remaining);
+      if (editingConversationId === item.id) cancelRename();
+      setConfirmDeleteConversationId(undefined);
+      if (current?.id === item.id) {
+        beginEpoch();
+        setSnapshot(undefined);
+        setTools([]);
+        setToolsOpen(false);
+        setDraft("");
+        setUncertainSend(false);
+        submissionRef.current = undefined;
+        recoveryRequestRef.current = undefined;
+        setPendingRecovery(undefined);
+        setCurrent(remaining[0]);
+      }
+      toast.success(`已删除「${item.title}」`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "删除会话失败");
+    } finally {
+      setDeletingConversationId(undefined);
+    }
+  }
+
   async function send() {
     if (!current || !snapshot || snapshot.conversation.id !== current.id || !draft.trim() || busy || sendingRef.current || recoveryRequestRef.current || snapshot.runs.some((run) => ["queued", "running"].includes(run.status))) return;
     const conversation = current;
@@ -322,11 +403,15 @@ export default function SupportWorkbench() {
     setBusy(true);
     setError("");
     try {
-      const result = await supportApi<{ run_id: string; message: Message; context_snapshot?: ConfirmedContext; context_revision?: number }>(`/conversations/${conversation.id}/messages`, { method: "POST", body: JSON.stringify(submission.body) });
+      const result = await supportApi<{ run_id: string; message: Message; conversation_title?: string; context_snapshot?: ConfirmedContext; context_revision?: number }>(`/conversations/${conversation.id}/messages`, { method: "POST", body: JSON.stringify(submission.body) });
       if (!isCurrent(conversation.id, epoch)) return;
+      const nextTitle = result.conversation_title?.trim() || conversation.title;
+      if (nextTitle !== conversation.title) {
+        setConversations((items) => items.map((item) => item.id === conversation.id ? { ...item, title: nextTitle } : item));
+      }
       setSnapshot((previous) => previous?.conversation.id === conversation.id ? {
         ...previous,
-        conversation: { ...previous.conversation, confirmed_context: result.context_snapshot ?? previous.conversation.confirmed_context, context_revision: result.context_revision ?? previous.conversation.context_revision },
+        conversation: { ...previous.conversation, title: nextTitle, confirmed_context: result.context_snapshot ?? previous.conversation.confirmed_context, context_revision: result.context_revision ?? previous.conversation.context_revision },
         messages: [...previous.messages.filter((item) => item.id !== result.message.id), { ...result.message, run_id: result.run_id, role: "user", content: submission.body.content }],
         runs: [...previous.runs.filter((run) => run.id !== result.run_id), { id: result.run_id, status: "queued", attempt: 1, last_seq: 0, context_snapshot: result.context_snapshot, context_revision: result.context_revision }],
       } : previous);
@@ -463,31 +548,44 @@ export default function SupportWorkbench() {
     try {
       const extension = file.name.toLowerCase().split(".").at(-1) || "";
       const mediaType = Object.hasOwn(uploadMediaTypes, extension) ? uploadMediaTypes[extension] : undefined;
-      if (!mediaType) throw new Error("请选择 Markdown、TXT 或 HTML 文档。");
+      if (!mediaType) throw new Error("请选择 Markdown、TXT、HTML 或 PDF 文档。");
       if (file.size === 0 || file.size > 20 * 1024 * 1024) throw new Error("文档须含有内容，大小不得超过 20 MiB。");
-      const bytes = await file.arrayBuffer();
-      let content: string;
-      try {
-        content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-      } catch {
-        throw new Error("请选择以 UTF-8 编码保存的文档。");
+      const idempotencyKey = crypto.randomUUID();
+      let job: IngestionJob;
+      if (mediaType === "application/pdf") {
+        const body = new FormData();
+        body.append("file", file);
+        job = await supportApi<IngestionJob>("/sources/upload", {
+          method: "POST",
+          headers: { "Idempotency-Key": idempotencyKey },
+          body,
+        });
+      } else {
+        const bytes = await file.arrayBuffer();
+        let content: string;
+        try {
+          content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+        } catch {
+          throw new Error("请选择以 UTF-8 编码保存的文档。");
+        }
+        if (!content.trim()) throw new Error("文档须含有内容。");
+        job = await supportApi<IngestionJob>("/sources", {
+          method: "POST",
+          headers: { "Idempotency-Key": idempotencyKey },
+          body: JSON.stringify({
+            uri: "local:" + encodeURIComponent(file.name),
+            title: file.name,
+            text: content,
+            media_type: mediaType,
+          }),
+        });
       }
-      if (!content.trim()) throw new Error("文档须含有内容。");
-      let job = await supportApi<IngestionJob>("/sources", {
-        method: "POST",
-        headers: { "Idempotency-Key": crypto.randomUUID() },
-        body: JSON.stringify({
-          uri: "local:" + encodeURIComponent(file.name),
-          title: file.name,
-          text: content,
-          media_type: mediaType,
-        }),
-      });
       setUploadNotice({ text: `正在解析 ${file.name}` });
       const terminalStatuses = ["ready", "deduplicated", "failed", "cancelled"];
-      for (let attempt = 0; attempt < 30 && !terminalStatuses.includes(job.status); attempt += 1) {
+      const maxPolls = mediaType === "application/pdf" ? 90 : 30;
+      for (let attempt = 0; attempt < maxPolls && !terminalStatuses.includes(job.status); attempt += 1) {
         job = await supportApi<IngestionJob>(`/ingestions/${job.job_id}`);
-        if (!terminalStatuses.includes(job.status) && attempt < 29) {
+        if (!terminalStatuses.includes(job.status) && attempt < maxPolls - 1) {
           await new Promise((resolve) => window.setTimeout(resolve, 1000));
         }
       }
@@ -553,6 +651,25 @@ export default function SupportWorkbench() {
     if (originalUrl) URL.revokeObjectURL(originalUrl);
     setOriginalUrl(undefined);
     setSourcePreview(undefined);
+  }
+
+  async function deleteSource(source: Source) {
+    if (deletingSourceId) return;
+    setDeletingSourceId(source.id);
+    setUploadNotice(undefined);
+    setError("");
+    try {
+      await supportApi<{ id: string; deleted: boolean }>(`/sources/${source.id}`, { method: "DELETE" });
+      setSources((items) => items.filter((item) => item.id !== source.id));
+      setSearchHits((hits) => hits.filter((hit) => hit.uri !== source.uri));
+      setConfirmDeleteSourceId(undefined);
+      if (sourcePreview?.source.id === source.id) closeSourcePreview();
+      setUploadNotice({ text: `已删除 ${source.title}` });
+    } catch (err) {
+      setUploadNotice({ text: err instanceof Error ? err.message : "删除文档失败", error: true });
+    } finally {
+      setDeletingSourceId(undefined);
+    }
   }
 
   async function searchSources(value: string) {
@@ -701,7 +818,7 @@ export default function SupportWorkbench() {
             icon={<UploadOutlined aria-hidden="true" />}
             aria-label="上传文档"
             loading={uploadBusy}
-            title="支持 Markdown、TXT 和 HTML，单份最大 20 MiB"
+            title="支持 Markdown、TXT、HTML 和 PDF，单份最大 20 MiB"
             onClick={() => uploadInputRef.current?.click()}
           >上传文档</Button>
         </div>
@@ -710,7 +827,7 @@ export default function SupportWorkbench() {
           type="file"
           hidden
           aria-label="选择要上传的文档"
-          accept=".md,.markdown,.txt,.html,.htm"
+          accept=".md,.markdown,.txt,.html,.htm,.pdf"
           onChange={(event) => {
             const file = event.currentTarget.files?.[0];
             event.currentTarget.value = "";
@@ -730,10 +847,88 @@ export default function SupportWorkbench() {
           </div>
           <List className="support-conversations" dataSource={conversations} locale={{ emptyText: "还没有会话" }} renderItem={(item) => (
             <List.Item className={current?.id === item.id ? "selected" : ""}>
-              <button type="button" title={item.title} aria-current={current?.id === item.id ? "true" : undefined} onClick={() => {
-                setCurrent(item);
-                closeMobileSidebar();
-              }}><MessageOutlined aria-hidden="true" /><span>{item.title}</span></button>
+              {editingConversationId === item.id ? (
+                <form className="support-conversation-rename" onSubmit={(event) => { event.preventDefault(); void submitRename(item); }}>
+                  <Input
+                    size="small"
+                    autoFocus
+                    maxLength={200}
+                    aria-label="编辑会话名称"
+                    value={editingTitle}
+                    disabled={renameBusy}
+                    onChange={(event) => setEditingTitle(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Escape") {
+                        event.preventDefault();
+                        cancelRename();
+                      }
+                    }}
+                  />
+                  <Button type="text" size="small" htmlType="submit" loading={renameBusy} aria-label="保存会话名称" icon={<CheckOutlined />} />
+                  <Button type="text" size="small" disabled={renameBusy} aria-label="取消编辑会话名称" icon={<CloseOutlined />} onClick={cancelRename} />
+                </form>
+              ) : confirmDeleteConversationId === item.id ? (
+                <div className="support-confirm-row" role="group" aria-label={`确认删除 ${item.title}`}>
+                  <span className="support-confirm-label" title={`删除「${item.title}」？`}>删除此会话？</span>
+                  <Button
+                    type="primary"
+                    danger
+                    size="small"
+                    loading={deletingConversationId === item.id}
+                    aria-label={`确认删除会话 ${item.title}`}
+                    onClick={() => void deleteConversation(item)}
+                  >确认删除</Button>
+                  <Button
+                    type="text"
+                    size="small"
+                    disabled={deletingConversationId === item.id}
+                    aria-label="取消删除会话"
+                    onClick={() => setConfirmDeleteConversationId(undefined)}
+                  >取消</Button>
+                </div>
+              ) : (
+                <div className="support-conversation-row">
+                  <button
+                    type="button"
+                    className="support-conversation-select"
+                    title={item.title}
+                    aria-current={current?.id === item.id ? "true" : undefined}
+                    onClick={() => {
+                      setCurrent(item);
+                      closeMobileSidebar();
+                    }}
+                  >
+                    <MessageOutlined aria-hidden="true" />
+                    <span>{item.title}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="support-conversation-edit"
+                    title="重命名会话"
+                    aria-label={`重命名 ${item.title}`}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      startRename(item);
+                    }}
+                  >
+                    <EditOutlined aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    className="support-conversation-delete"
+                    title="删除会话"
+                    aria-label={`删除会话 ${item.title}`}
+                    disabled={deletingConversationId === item.id}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setEditingConversationId(undefined);
+                      setConfirmDeleteConversationId(item.id);
+                    }}
+                  >
+                    <DeleteOutlined aria-hidden="true" />
+                  </button>
+                </div>
+              )}
             </List.Item>
           )} />
         </section>
@@ -743,7 +938,52 @@ export default function SupportWorkbench() {
           </div>
           <List dataSource={visibleSources} locale={{ emptyText: "暂无文档" }} loading={sourceBusy} renderItem={(item) => (
             <List.Item>
-              <button type="button" title={item.title} aria-label={item.title} onClick={() => void openSource(item)}><BookOutlined aria-hidden="true" /><span>{item.title}</span></button>
+              {confirmDeleteSourceId === item.id ? (
+                <div className="support-confirm-row" role="group" aria-label={`确认删除 ${item.title}`}>
+                  <span className="support-confirm-label" title={`删除「${item.title}」？`}>删除此文档？</span>
+                  <Button
+                    type="primary"
+                    danger
+                    size="small"
+                    loading={deletingSourceId === item.id}
+                    aria-label={`确认删除文档 ${item.title}`}
+                    onClick={() => void deleteSource(item)}
+                  >确认删除</Button>
+                  <Button
+                    type="text"
+                    size="small"
+                    disabled={deletingSourceId === item.id}
+                    aria-label="取消删除文档"
+                    onClick={() => setConfirmDeleteSourceId(undefined)}
+                  >取消</Button>
+                </div>
+              ) : (
+                <div className="support-source-row">
+                  <button
+                    type="button"
+                    className="support-source-select"
+                    title={item.title}
+                    aria-label={item.title}
+                    onClick={() => void openSource(item)}
+                  >
+                    <BookOutlined aria-hidden="true" />
+                    <span>{item.title}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="support-source-delete"
+                    title="删除文档"
+                    aria-label={`删除 ${item.title}`}
+                    disabled={deletingSourceId === item.id}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      setConfirmDeleteSourceId(item.id);
+                    }}
+                  >
+                    <DeleteOutlined aria-hidden="true" />
+                  </button>
+                </div>
+              )}
             </List.Item>
           )} />
         </section>
@@ -751,7 +991,7 @@ export default function SupportWorkbench() {
       <Layout.Content className="support-content">
         <header className="support-header">
           <div className="support-header-title">
-            <h1>{current?.title || "技术支持工作台"}</h1>
+            <h1>{(snapshot?.conversation.id === current?.id ? snapshot?.conversation.title : undefined) || conversations.find((item) => item.id === current?.id)?.title || current?.title || "技术支持工作台"}</h1>
           </div>
           <Space wrap size={4} className="support-header-actions">
             {current && <span className={`support-status-pill is-${statusTone}`} role="status">

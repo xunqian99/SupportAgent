@@ -435,6 +435,43 @@ describe("SupportAgent v2 工作台", () => {
     expect(screen.getByRole("button", { name: filename })).toBeVisible();
   });
 
+  it("通过 multipart 接口上传 PDF 文档并在解析完成后刷新文档库", async () => {
+    const filename = "worker故障手册.pdf";
+    const uri = `local:${encodeURIComponent(filename)}`;
+    let ready = false;
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/v2/conversations")) return Response.json([]);
+      if (url.endsWith("/api/v2/sources/upload") && init?.method === "POST") {
+        expect(init.body).toBeInstanceOf(FormData);
+        const headers = new Headers(init.headers);
+        expect(headers.get("Content-Type")).toBeNull();
+        expect(headers.get("Authorization")).toBe("Bearer test-token");
+        const uploaded = (init.body as FormData).get("file") as File;
+        expect(uploaded.name).toBe(filename);
+        return Response.json({ job_id: "pdf-job", source_id: "pdf-source", version_id: "pdf-version", status: "queued" }, { status: 202 });
+      }
+      if (url.endsWith("/api/v2/ingestions/pdf-job")) {
+        ready = true;
+        return Response.json({ job_id: "pdf-job", status: "ready" });
+      }
+      if (url.endsWith("/api/v2/sources")) {
+        return Response.json(ready ? [{ id: "pdf-source", uri, title: filename, current_version_id: "pdf-version" }] : []);
+      }
+      throw new Error(`unexpected ${url}`);
+    });
+    vi.stubGlobal("fetch", fetcher);
+    renderApp();
+
+    const input = screen.getByLabelText("选择要上传的文档") as HTMLInputElement;
+    expect(input.accept).toContain(".pdf");
+    const pdfFile = new File(["%PDF-1.7\n"], filename, { type: "application/pdf" });
+    fireEvent.change(input, { target: { files: [pdfFile] } });
+
+    expect(await screen.findByText(`已导入 ${filename}`, { exact: true })).toHaveAttribute("role", "status");
+    expect(screen.getByRole("button", { name: filename })).toBeVisible();
+  });
+
   it("加载资料列表并打开当前版本的解析预览", async () => {
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -725,4 +762,132 @@ describe("SupportAgent v2 工作台", () => {
       anchorClick.mockRestore();
     }
   });
+
+  it("发送首条消息自动同步会话标题并支持手动重命名", async () => {
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/v2/conversations") && (!init?.method || init.method === "GET")) {
+        return Response.json([{ id: "c-rename", title: "新的技术研究", created_at: "2026-12-04T00:00:00Z" }]);
+      }
+      if (url.endsWith("/api/v2/sources")) return Response.json([]);
+      if (url.endsWith("/api/v2/conversations/c-rename/snapshot")) {
+        return Response.json({
+          conversation: { id: "c-rename", title: "新的技术研究" },
+          messages: [],
+          runs: [],
+        });
+      }
+      if (url.endsWith("/api/v2/conversations/c-rename/messages") && init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        return Response.json({
+          run_id: "r-rename",
+          conversation_title: "Celery worker 阻塞排查",
+          message: { id: "m-rename", run_id: "r-rename", role: "user", content: body.content },
+        }, { status: 202 });
+      }
+      if (url.includes("/api/v2/runs/r-rename/events")) {
+        return new Response(
+          'id: 1\nevent: message.finalized\ndata: {"run_id":"r-rename","seq":1,"type":"message.finalized","payload":{"message_id":"a-rename","revision":2,"text":"已排查。"}}\n\n' +
+          'id: 2\nevent: run.completed\ndata: {"run_id":"r-rename","seq":2,"type":"run.completed","payload":{}}\n\n',
+          { headers: { "Content-Type": "text/event-stream" } },
+        );
+      }
+      if (url.endsWith("/api/v2/conversations/c-rename") && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body));
+        expect(body).toEqual({ title: "自定义排查标题" });
+        return Response.json({ id: "c-rename", title: "自定义排查标题", created_at: "2026-12-04T00:00:00Z" });
+      }
+      throw new Error(`unexpected ${url}`);
+    });
+    vi.stubGlobal("fetch", fetcher);
+    renderApp();
+
+    await screen.findByRole("heading", { name: "新的技术研究" });
+    fireEvent.change(screen.getByLabelText("输入问题"), { target: { value: "Celery worker 阻塞排查" } });
+    fireEvent.click(screen.getByRole("button", { name: "发送" }));
+
+    expect(await screen.findByRole("heading", { name: "Celery worker 阻塞排查" })).toBeVisible();
+    await screen.findByText("已排查。");
+
+    fireEvent.click(screen.getByRole("button", { name: "重命名 Celery worker 阻塞排查" }));
+    const renameInput = screen.getByLabelText("编辑会话名称");
+    fireEvent.change(renameInput, { target: { value: "自定义排查标题" } });
+    fireEvent.click(screen.getByRole("button", { name: "保存会话名称" }));
+
+    expect(await screen.findByRole("heading", { name: "自定义排查标题" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "自定义排查标题" })).toBeVisible();
+  }, 15000);
+
+  it("确认后删除知识库文档并关闭当前预览", async () => {
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/v2/conversations")) return Response.json([]);
+      if (url.endsWith("/api/v2/sources") && (!init?.method || init.method === "GET")) {
+        return Response.json([{ id: "s-del", title: "待删手册.pdf", uri: "local:wait.pdf", current_version_id: "v-del" }]);
+      }
+      if (url.endsWith("/api/v2/sources/s-del/versions")) {
+        return Response.json([{ id: "v-del", status: "ready", is_current: true, artifacts: [{ id: "a-del", kind: "parsed", media_type: "application/json" }] }]);
+      }
+      if (url.endsWith("/api/v2/sources/s-del/artifacts/a-del")) {
+        return Response.json({ artifact: { id: "a-del", kind: "parsed" }, document: { body: "临时文档内容" } });
+      }
+      if (url.endsWith("/api/v2/sources/s-del") && init?.method === "DELETE") {
+        return Response.json({ id: "s-del", deleted: true });
+      }
+      throw new Error(`unexpected ${url}`);
+    });
+    vi.stubGlobal("fetch", fetcher);
+    renderApp();
+
+    fireEvent.click(await screen.findByRole("button", { name: "待删手册.pdf" }));
+    expect(await screen.findByText("临时文档内容")).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "删除 待删手册.pdf" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认删除文档 待删手册.pdf" }));
+
+    expect(await screen.findByText("已删除 待删手册.pdf")).toHaveAttribute("role", "status");
+    expect(screen.queryByRole("button", { name: "待删手册.pdf" })).not.toBeInTheDocument();
+    expect(screen.queryByText("临时文档内容")).not.toBeInTheDocument();
+  }, 15000);
+
+  it("确认后删除会话并自动切换到剩余会话", async () => {
+    let deleted = false;
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/api/v2/conversations")) {
+        return Response.json(deleted
+          ? [{ id: "c-2", title: "保留会话", created_at: "2026-12-04T00:01:00Z" }]
+          : [
+              { id: "c-1", title: "待删会话", created_at: "2026-12-04T00:00:00Z" },
+              { id: "c-2", title: "保留会话", created_at: "2026-12-04T00:01:00Z" },
+            ]);
+      }
+      if (url.endsWith("/api/v2/sources")) return Response.json([]);
+      if (url.endsWith("/api/v2/conversations/c-1/snapshot")) {
+        return Response.json({ conversation: { id: "c-1", title: "待删会话" }, messages: [], runs: [] });
+      }
+      if (url.endsWith("/api/v2/conversations/c-2/snapshot")) {
+        return Response.json({
+          conversation: { id: "c-2", title: "保留会话" },
+          messages: [{ id: "m-2", run_id: "r-2", role: "assistant", content: "第二条会话内容" }],
+          runs: [{ id: "r-2", status: "completed", last_seq: 1 }],
+        });
+      }
+      if (url.endsWith("/api/v2/conversations/c-1") && init?.method === "DELETE") {
+        deleted = true;
+        return Response.json({ id: "c-1", deleted: true });
+      }
+      throw new Error(`unexpected ${url}`);
+    });
+    vi.stubGlobal("fetch", fetcher);
+    renderApp();
+
+    expect(await screen.findByRole("heading", { name: "待删会话" })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "删除会话 待删会话" }));
+    fireEvent.click(await screen.findByRole("button", { name: "确认删除会话 待删会话" }));
+
+    expect(await screen.findByRole("heading", { name: "保留会话" })).toBeVisible();
+    expect(await screen.findByText("第二条会话内容")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "待删会话" })).not.toBeInTheDocument();
+  }, 15000);
 });

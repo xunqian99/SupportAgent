@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import sys
 from pathlib import Path
 
@@ -67,12 +68,27 @@ def dispatch():
     return len(rows)
 
 
+logger = logging.getLogger(__name__)
+
+
 @celery.task(name="techresearch.support_ingest")
 def support_ingest(job_id: str):
-    service = IngestionService(
-        make_sessions(settings()), Path(settings().data_dir).parent / "support-agent"
-    )
+    current = settings()
+    sessions = make_sessions(current)
+    service = IngestionService(sessions, Path(current.data_dir).parent / "support-agent")
     job = service.run(job_id)
+    if getattr(current, "dashscope_api_key", "") and job.status in {"ready", "deduplicated"}:
+        try:
+            factory = asyncio.SelectorEventLoop if sys.platform == "win32" else asyncio.new_event_loop
+            with asyncio.Runner(loop_factory=factory) as runner:
+                runner.run(
+                    SupportRetrievalService.from_config(sessions, current).index_version(
+                        job.owner_id, job.version_id, Bailian(current)
+                    )
+                )
+        except Exception:
+            # Keep parsed keyword_ready state if optional vector indexing fails.
+            logger.warning("support_ingest vector indexing failed for version %s", job.version_id, exc_info=True)
     return {"job_id": job.id, "status": job.status}
 
 

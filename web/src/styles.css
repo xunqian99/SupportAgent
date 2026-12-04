@@ -982,11 +982,20 @@ pre {
 .support-conversations .ant-list-item.selected {
   background: var(--active-bg);
 }
-.support-conversations button,
-.support-sources button {
+.support-conversations .support-conversation-row,
+.support-sources .support-source-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+}
+.support-conversations .support-conversation-select,
+.support-sources .support-source-select {
   display: flex;
   align-items: center;
   gap: 9px;
+  flex: 1;
+  min-width: 0;
   width: 100%;
   background: transparent;
   border: 0;
@@ -998,20 +1007,87 @@ pre {
   border-radius: var(--radius-control);
   cursor: pointer;
 }
-.support-conversations button .anticon,
-.support-sources button .anticon {
+.support-conversations .support-conversation-edit,
+.support-conversations .support-conversation-delete,
+.support-sources .support-source-delete {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  margin-right: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+  opacity: 0.45;
+  transition: opacity 150ms var(--ease-ui), color 150ms var(--ease-ui), background-color 150ms var(--ease-ui);
+}
+.support-conversations .ant-list-item:hover .support-conversation-edit,
+.support-conversations .ant-list-item:focus-within .support-conversation-edit,
+.support-conversations .ant-list-item.selected .support-conversation-edit,
+.support-conversations .ant-list-item:hover .support-conversation-delete,
+.support-conversations .ant-list-item:focus-within .support-conversation-delete,
+.support-conversations .ant-list-item.selected .support-conversation-delete,
+.support-sources .ant-list-item:hover .support-source-delete,
+.support-sources .ant-list-item:focus-within .support-source-delete {
+  opacity: 1;
+}
+.support-conversations .support-conversation-edit:hover {
+  color: var(--text);
+  background: rgba(15, 23, 42, 0.06);
+}
+.support-conversations .support-conversation-delete:hover,
+.support-sources .support-source-delete:hover {
+  color: #cf1322;
+  background: rgba(207, 19, 34, 0.08);
+}
+.support-confirm-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 4px 6px;
+  background: rgba(207, 19, 34, 0.05);
+  border-radius: var(--radius-control);
+}
+.support-confirm-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  color: #a8071a;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.support-conversation-rename {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 4px 6px;
+}
+.support-conversation-rename .ant-input {
+  flex: 1;
+  min-width: 0;
+}
+.support-conversations .support-conversation-select .anticon,
+.support-sources .support-source-select .anticon {
   flex: none;
   color: var(--faint);
   font-size: 14px;
 }
-.support-conversations button > span:last-child,
-.support-sources button > span:last-child {
+.support-conversations .support-conversation-select > span:last-child,
+.support-sources .support-source-select > span:last-child {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.support-conversations .ant-list-item.selected button {
+.support-conversations .ant-list-item.selected .support-conversation-select {
   font-weight: 500;
 }
 .support-sources {
@@ -1019,17 +1095,21 @@ pre {
 }
 .support-sources .ant-list-item {
   border: 0 !important;
+  border-radius: var(--radius-control);
   padding: 0;
   margin: 2px 0;
+  transition: background-color 150ms var(--ease-ui);
 }
-.support-sources button {
+.support-sources .ant-list-item:hover {
+  background: var(--hover-bg);
+}
+.support-sources .support-source-select {
   color: var(--muted);
   transition:
     background-color 150ms var(--ease-ui),
     color 150ms var(--ease-ui);
 }
-.support-sources button:hover {
-  background: var(--hover-bg);
+.support-sources .support-source-select:hover {
   color: var(--text);
 }
 
@@ -1660,10 +1740,17 @@ pre {
   .support-composer .ant-btn,
   .support-header-actions .ant-btn,
   .support-sidebar-actions .ant-btn,
-  .support-conversations button,
-  .support-sources button,
+  .support-conversations .support-conversation-select,
+  .support-sources .support-source-select,
   .support-empty-guide .ant-btn {
     min-height: 44px;
+  }
+  .support-conversations .support-conversation-edit,
+  .support-conversations .support-conversation-delete,
+  .support-sources .support-source-delete {
+    opacity: 1;
+    width: 36px;
+    height: 36px;
   }
   .support-composer .support-send.ant-btn {
     width: 44px;

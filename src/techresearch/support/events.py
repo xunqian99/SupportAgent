@@ -5,12 +5,15 @@ import json
 from copy import deepcopy
 from dataclasses import dataclass
 
-from sqlalchemy import and_, select
+from sqlalchemy import and_, delete, select, update
 
 from ..storage import (
+    SupportCallReservation,
     SupportConversation,
     SupportGraphOperation,
     SupportMessage,
+    SupportReport,
+    SupportResumeRequest,
     SupportRun,
     SupportRunAttempt,
     SupportRunEvent,
@@ -39,7 +42,15 @@ class EventConflict(ValueError):
 
 TERMINAL = {"completed", "partial", "failed", "cancelled", "timed_out", "awaiting_input"}
 ACTIVE = {"queued", "running"}
+DEFAULT_CONVERSATION_TITLES = {"新的技术研究", "新会话"}
 _UNSET = object()
+
+
+def _summarize_title(content: str, limit: int = 28) -> str:
+    clean = " ".join(content.split())
+    if len(clean) <= limit:
+        return clean
+    return clean[:limit].rstrip() + "..."
 
 
 @dataclass(frozen=True)
@@ -105,6 +116,48 @@ class SupportEventStore:
             session.flush()
             return {"id": row.id, "title": row.title, "created_at": row.created_at.isoformat()}
 
+    def rename_conversation(self, owner_id: str, conversation_id: str, title: str) -> dict:
+        clean = " ".join(title.split())
+        if not clean or len(clean) > 200:
+            raise EventConflict("会话标题无效")
+        with self.sessions.begin() as session:
+            row = self._owned_conversation(session, owner_id, conversation_id)
+            row.title = clean
+            session.flush()
+            return {"id": row.id, "title": row.title, "created_at": row.created_at.isoformat()}
+
+    def delete_conversation(self, owner_id: str, conversation_id: str) -> dict:
+        with self.sessions.begin() as session:
+            row = self._owned_conversation(session, owner_id, conversation_id)
+            runs = list(
+                session.scalars(
+                    select(SupportRun)
+                    .where(SupportRun.conversation_id == row.id)
+                    .with_for_update()
+                ).all()
+            )
+            if any(run.status in ACTIVE for run in runs):
+                raise EventConflict("会话有运行中的任务，请先取消后再删除")
+            run_ids = [run.id for run in runs]
+            if run_ids:
+                session.execute(delete(SupportResumeRequest).where(SupportResumeRequest.run_id.in_(run_ids)))
+                session.execute(delete(SupportCallReservation).where(SupportCallReservation.run_id.in_(run_ids)))
+                session.execute(delete(SupportGraphOperation).where(SupportGraphOperation.run_id.in_(run_ids)))
+            session.execute(delete(SupportReport).where(SupportReport.conversation_id == row.id))
+            session.execute(delete(SupportMessage).where(SupportMessage.conversation_id == row.id))
+            if run_ids:
+                session.execute(delete(SupportRunOutbox).where(SupportRunOutbox.run_id.in_(run_ids)))
+                session.execute(delete(SupportRunEvent).where(SupportRunEvent.run_id.in_(run_ids)))
+                session.execute(delete(SupportRunAttempt).where(SupportRunAttempt.run_id.in_(run_ids)))
+                session.execute(
+                    update(SupportRun)
+                    .where(SupportRun.conversation_id == row.id)
+                    .values(parent_run_id=None, retry_request_id=None, retry_fingerprint=None)
+                )
+                session.execute(delete(SupportRun).where(SupportRun.conversation_id == row.id))
+            session.execute(delete(SupportConversation).where(SupportConversation.id == row.id))
+            return {"id": conversation_id, "deleted": True}
+
     def _owned_conversation(self, session, owner_id: str, conversation_id: str):
         row = session.scalar(
             select(SupportConversation)
@@ -166,7 +219,12 @@ class SupportEventStore:
                     matches = original_run.request_fingerprint == fingerprint
                 if not matches:
                     raise EventConflict("同一消息幂等键对应不同请求")
-                return self._accepted(existing, original_run)
+                owner_conv = conversation or session.get(SupportConversation, existing.conversation_id)
+                return self._accepted(
+                    existing,
+                    original_run,
+                    conversation_title=owner_conv.title if owner_conv is not None else None,
+                )
             if conversation_id is None:
                 conversation = session.scalar(
                     select(SupportConversation)
@@ -178,6 +236,16 @@ class SupportEventStore:
                     conversation = SupportConversation(owner_id=owner_id, title=title.strip())
                     session.add(conversation)
                     session.flush()
+            if conversation.title in DEFAULT_CONVERSATION_TITLES:
+                has_messages = session.scalar(
+                    select(SupportMessage.id)
+                    .where(SupportMessage.conversation_id == conversation.id)
+                    .limit(1)
+                )
+                if has_messages is None:
+                    summarized = _summarize_title(content)
+                    if summarized:
+                        conversation.title = summarized
             active = session.scalar(
                 select(SupportRun)
                 .where(SupportRun.conversation_id == conversation.id, SupportRun.status.in_(ACTIVE))
@@ -224,14 +292,17 @@ class SupportEventStore:
                 )
             )
             session.flush()
-            return self._accepted(message, run)
+            return self._accepted(message, run, conversation_title=conversation.title)
 
-    def _accepted(self, message: SupportMessage, run: SupportRun) -> dict:
-        return {
+    def _accepted(self, message: SupportMessage, run: SupportRun, *, conversation_title: str | None = None) -> dict:
+        payload = {
             "conversation_id": message.conversation_id, "run_id": run.id,
             "message": self._message(message), "context_snapshot": deepcopy(run.context_snapshot),
             "context_revision": run.context_revision,
         }
+        if conversation_title is not None:
+            payload["conversation_title"] = conversation_title
+        return payload
 
     def append_event(
         self,

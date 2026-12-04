@@ -5,6 +5,7 @@ import secrets
 from datetime import timedelta
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Query, Request, UploadFile
@@ -136,8 +137,8 @@ def create_app(config: Settings | None = None, sessions=None):
     app.add_middleware(
         CORSMiddleware,
         allow_origins=config.cors_origins,
-        allow_methods=["GET", "POST", "PUT", "DELETE"],
-        allow_headers=["Authorization", "Content-Type", "Last-Event-ID"],
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+        allow_headers=["Authorization", "Content-Type", "Last-Event-ID", "Idempotency-Key"],
     )
     library = Library(sessions, config.data_dir)
     co = Coordinator(sessions, config.max_tool_calls, config.max_seconds)
@@ -292,6 +293,15 @@ def create_app(config: Settings | None = None, sessions=None):
             Bailian(config) if config.dashscope_api_key else None,
         )
 
+    upload_media_types = {
+        ".md": "text/markdown",
+        ".markdown": "text/markdown",
+        ".txt": "text/plain",
+        ".html": "text/html",
+        ".htm": "text/html",
+        ".pdf": "application/pdf",
+    }
+
     @app.post("/api/v2/sources", status_code=202)
     async def support_import_source(
         body: SourceInput,
@@ -308,6 +318,26 @@ def create_app(config: Settings | None = None, sessions=None):
         )
         return {"job_id": job.id, "source_id": job.source_id, "version_id": job.version_id, "status": job.status}
 
+    @app.post("/api/v2/sources/upload", status_code=202)
+    async def support_upload_source(
+        user: auth,
+        file: Annotated[UploadFile, File()],
+        idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
+    ):
+        raw = await file.read(20 * 1024 * 1024 + 1)
+        name = (file.filename or "document").replace("\\", "/").split("/")[-1].strip() or "document"
+        kind = upload_media_types.get(Path(name).suffix.lower()) or file.content_type or "application/octet-stream"
+        uri = ("local:" + quote(name, safe=""))[:2000]
+        job = support_library.create_job(
+            user,
+            uri,
+            name[:300],
+            raw,
+            kind,
+            idempotency_key=idempotency_key or hashlib.sha256(raw).hexdigest(),
+        )
+        return {"job_id": job.id, "source_id": job.source_id, "version_id": job.version_id, "status": job.status}
+
     @app.get("/api/v2/sources")
     def support_sources(user: auth):
         with sessions() as session:
@@ -320,6 +350,10 @@ def create_app(config: Settings | None = None, sessions=None):
                 {"id": row.id, "uri": row.uri, "title": row.title, "current_version_id": row.current_version_id}
                 for row in rows
             ]
+
+    @app.delete("/api/v2/sources/{source_id}")
+    def support_delete_source(source_id: str, user: auth):
+        return support_library.delete_source(user, source_id)
 
     @app.get("/api/v2/sources/{source_id}/versions")
     def support_source_versions(source_id: str, user: auth):
@@ -507,6 +541,14 @@ def create_app(config: Settings | None = None, sessions=None):
     @app.post("/api/v2/conversations", status_code=201)
     def support_create_conversation(body: ConversationInput, user: auth):
         return support_events.create_conversation(user, body.title)
+
+    @app.patch("/api/v2/conversations/{conversation_id}")
+    def support_rename_conversation(conversation_id: str, body: ConversationInput, user: auth):
+        return support_events.rename_conversation(user, conversation_id, body.title)
+
+    @app.delete("/api/v2/conversations/{conversation_id}")
+    def support_delete_conversation(conversation_id: str, user: auth):
+        return support_events.delete_conversation(user, conversation_id)
 
     @app.get("/api/v2/conversations")
     def support_list_conversations(user: auth):

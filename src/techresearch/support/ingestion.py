@@ -109,14 +109,19 @@ class IngestionService:
                 source = SupportSource(owner_id=owner_id, uri=uri, title=title.strip())
                 session.add(source)
                 session.flush()
-            elif not preserve_existing_title:
-                source.title = title.strip()
+            else:
+                if source.deleted_at is not None:
+                    source.deleted_at = None
+                if not preserve_existing_title:
+                    source.title = title.strip()
             version_row = session.scalar(
                 select(SupportSourceVersion).where(
                     SupportSourceVersion.source_id == source.id,
                     SupportSourceVersion.raw_hash == raw_hash,
                 )
             )
+            if version_row is not None and version_row.status == "ready" and source.current_version_id is None:
+                source.current_version_id = version_row.id
             if version_row is None:
                 version_row = SupportSourceVersion(
                     source_id=source.id, content_hash="pending", raw_hash=raw_hash,
@@ -171,6 +176,23 @@ class IngestionService:
             if source is None:
                 raise IngestionError("not_found", "资料不存在")
             return source
+
+    def delete_source(self, owner_id: str, source_id: str) -> dict:
+        with self.sessions.begin() as session:
+            source = session.scalar(
+                select(SupportSource)
+                .where(
+                    SupportSource.id == source_id,
+                    SupportSource.owner_id == owner_id,
+                    SupportSource.deleted_at.is_(None),
+                )
+                .with_for_update()
+            )
+            if source is None:
+                raise IngestionError("not_found", "资料不存在")
+            deleted_at = now()
+            source.deleted_at = deleted_at
+            return {"id": source.id, "deleted": True, "deleted_at": deleted_at.isoformat()}
 
     def run(self, job_id: str) -> SupportIngestionJob:
         deferred_error: IngestionError | None = None

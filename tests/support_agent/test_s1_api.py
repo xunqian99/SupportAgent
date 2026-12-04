@@ -168,3 +168,143 @@ def test_v2_source_evidence_preview_is_versioned_and_owner_scoped(session_factor
         f"/api/v2/sources/{imported['source_id']}/versions", headers=other_headers
     ).status_code == 404
     assert api.get(f"/api/v2/chunks/{chunk_id}", headers=other_headers).status_code == 404
+
+
+def test_v2_multipart_upload_supports_pdf_and_validates_files(session_factory, tmp_path):
+    api = client(session_factory, tmp_path)
+    token = register(api, "support-api-upload")
+    headers = {"Authorization": f"Bearer {token}", "Idempotency-Key": "upload-pdf-1"}
+    payload = b"%PDF-1.7\n%\xe2\xe3\xcf\xd3\n"
+    first = api.post(
+        "/api/v2/sources/upload",
+        files={"file": ("worker手册.pdf", payload, "application/pdf")},
+        headers=headers,
+    )
+    second = api.post(
+        "/api/v2/sources/upload",
+        files={"file": ("worker手册.pdf", payload, "application/pdf")},
+        headers=headers,
+    )
+    assert first.status_code == 202 and second.status_code == 202
+    assert first.json()["job_id"] == second.json()["job_id"]
+    versions = api.get(
+        f"/api/v2/sources/{first.json()['source_id']}/versions",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert versions.status_code == 200
+    assert versions.json()[0]["media_type"] == "application/pdf"
+
+    unsupported = api.post(
+        "/api/v2/sources/upload",
+        files={"file": ("manual.docx", b"PK\x03\x04", "application/octet-stream")},
+        headers={"Authorization": f"Bearer {token}", "Idempotency-Key": "upload-bad-1"},
+    )
+    assert unsupported.status_code == 422 and unsupported.json()["code"] == "unsupported_media_type"
+
+    oversized = api.post(
+        "/api/v2/sources/upload",
+        files={"file": ("big.pdf", b"x" * (20 * 1024 * 1024 + 1), "application/pdf")},
+        headers={"Authorization": f"Bearer {token}", "Idempotency-Key": "upload-big-1"},
+    )
+    assert oversized.status_code == 413 and oversized.json()["code"] == "file_too_large"
+
+
+def test_v2_conversation_auto_titles_first_message_and_supports_rename(session_factory, tmp_path):
+    api = client(session_factory, tmp_path)
+    owner = register(api, "support-conv-owner")
+    other = register(api, "support-conv-other")
+    headers = {"Authorization": f"Bearer {owner}"}
+
+    created = api.post("/api/v2/conversations", json={"title": "新的技术研究"}, headers=headers)
+    assert created.status_code == 201
+    conv_id = created.json()["id"]
+
+    sent = api.post(
+        f"/api/v2/conversations/{conv_id}/messages",
+        json={"content": "Celery worker 启动后一直不消费队列任务怎么排查？请结合超长上下文再说明下细节。", "client_message_id": "m-auto-1"},
+        headers=headers,
+    )
+    assert sent.status_code == 202
+    auto_title = sent.json()["conversation_title"]
+    assert auto_title != "新的技术研究" and auto_title.endswith("...")
+
+    listed = api.get("/api/v2/conversations", headers=headers).json()
+    assert listed[0]["title"] == auto_title
+
+    renamed = api.patch(
+        f"/api/v2/conversations/{conv_id}",
+        json={"title": "Celery 队列排查记录"},
+        headers=headers,
+    )
+    assert renamed.status_code == 200 and renamed.json()["title"] == "Celery 队列排查记录"
+    assert api.get(f"/api/v2/conversations/{conv_id}/snapshot", headers=headers).json()["conversation"]["title"] == "Celery 队列排查记录"
+
+    assert api.patch(
+        f"/api/v2/conversations/{conv_id}",
+        json={"title": "   "},
+        headers=headers,
+    ).status_code == 409
+    assert api.patch(
+        f"/api/v2/conversations/{conv_id}",
+        json={"title": "越权改名"},
+        headers={"Authorization": f"Bearer {other}"},
+    ).status_code == 404
+
+
+def test_v2_source_delete_is_owner_scoped_and_allows_reupload(session_factory, tmp_path):
+    api = client(session_factory, tmp_path)
+    owner = register(api, "support-delete-owner")
+    other = register(api, "support-delete-other")
+    owner_headers = {"Authorization": f"Bearer {owner}"}
+
+    uploaded = api.post(
+        "/api/v2/sources/upload",
+        files={"file": ("worker_note.md", b"# Worker\n\nheartbeat timeout", "text/markdown")},
+        headers={**owner_headers, "Idempotency-Key": "del-upload-1"},
+    )
+    assert uploaded.status_code == 202
+    source_id = uploaded.json()["source_id"]
+    IngestionService(session_factory, tmp_path / "support-agent").run(uploaded.json()["job_id"])
+    assert len(api.get("/api/v2/sources", headers=owner_headers).json()) == 1
+
+    assert api.delete(f"/api/v2/sources/{source_id}", headers={"Authorization": f"Bearer {other}"}).status_code == 404
+    deleted = api.delete(f"/api/v2/sources/{source_id}", headers=owner_headers)
+    assert deleted.status_code == 200 and deleted.json()["deleted"] is True
+    assert api.get("/api/v2/sources", headers=owner_headers).json() == []
+    assert api.get(f"/api/v2/sources/{source_id}/versions", headers=owner_headers).status_code == 404
+
+    reuploaded = api.post(
+        "/api/v2/sources/upload",
+        files={"file": ("worker_note.md", b"# Worker\n\nheartbeat timeout", "text/markdown")},
+        headers={**owner_headers, "Idempotency-Key": "del-upload-2"},
+    )
+    assert reuploaded.status_code == 202
+    assert len(api.get("/api/v2/sources", headers=owner_headers).json()) == 1
+
+
+def test_v2_conversation_delete_blocks_active_run_and_cascades_finished_runs(session_factory, tmp_path):
+    api = client(session_factory, tmp_path)
+    owner = register(api, "support-conv-del-owner")
+    other = register(api, "support-conv-del-other")
+    owner_headers = {"Authorization": f"Bearer {owner}"}
+
+    conv_id = api.post("/api/v2/conversations", json={"title": "待删会话"}, headers=owner_headers).json()["id"]
+    sent = api.post(
+        f"/api/v2/conversations/{conv_id}/messages",
+        json={"content": "检查队列堆积", "client_message_id": "del-conv-msg-1"},
+        headers=owner_headers,
+    )
+    assert sent.status_code == 202
+    run_id = sent.json()["run_id"]
+
+    assert api.delete(f"/api/v2/conversations/{conv_id}", headers={"Authorization": f"Bearer {other}"}).status_code == 404
+    assert api.delete(f"/api/v2/conversations/{conv_id}", headers=owner_headers).status_code == 409
+
+    assert api.post(f"/api/v2/runs/{run_id}/cancel", headers=owner_headers).status_code == 200
+    assert api.post(f"/api/v2/runs/{run_id}/reports", json={}, headers=owner_headers).status_code == 201
+
+    deleted = api.delete(f"/api/v2/conversations/{conv_id}", headers=owner_headers)
+    assert deleted.status_code == 200 and deleted.json() == {"id": conv_id, "deleted": True}
+    assert api.get("/api/v2/conversations", headers=owner_headers).json() == []
+    assert api.get(f"/api/v2/conversations/{conv_id}/snapshot", headers=owner_headers).status_code == 409
+    assert api.delete(f"/api/v2/conversations/{conv_id}", headers=owner_headers).status_code == 404
