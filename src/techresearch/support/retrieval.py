@@ -9,8 +9,11 @@ from numbers import Real
 
 import jieba
 from sqlalchemy import String, Text, column, func, select, update, values
+from sqlalchemy.orm import load_only
 
 from ..storage import SupportChunk, SupportSource, SupportSourceVersion
+from .query_cache import QueryVectorCache
+from .run_metrics import record_cache
 
 jieba.setLogLevel("ERROR")
 
@@ -113,16 +116,22 @@ class SupportRetrievalService:
         "profile_version": "bailian-v1",
     }
 
-    def __init__(self, sessions, *, profile: dict | None = None):
+    def __init__(
+        self, sessions, *, profile: dict | None = None, query_cache: QueryVectorCache | None = None,
+    ):
         self.sessions = sessions
         self.profile = validate_embedding_profile(self.profile if profile is None else profile)
+        self.query_cache = query_cache
 
     @classmethod
     def from_config(cls, sessions, config):
+        cache = None
+        if ttl := getattr(config, "support_query_cache_ttl_seconds", 0):
+            cache = QueryVectorCache(config.redis_url, config.model_base_url, ttl)
         return cls(sessions, profile={
             "model": config.embedding_model, "dimensions": config.embedding_dimensions,
             "profile_version": "bailian-v1",
-        })
+        }, query_cache=cache)
 
     @staticmethod
     def _validate_provider_profile(provider, profile):
@@ -311,6 +320,14 @@ class SupportRetrievalService:
         )
         query = (
             select(SupportChunk, SupportSourceVersion, SupportSource)
+            .options(
+                load_only(
+                    SupportChunk.id, SupportChunk.text, SupportChunk.start, SupportChunk.end,
+                    SupportChunk.page, SupportChunk.provenance, raiseload=True,
+                ),
+                load_only(SupportSourceVersion.id, raiseload=True),
+                load_only(SupportSource.id, SupportSource.title, SupportSource.uri, raiseload=True),
+            )
             .join(SupportSourceVersion, SupportChunk.version_id == SupportSourceVersion.id)
             .join(SupportSource, SupportSourceVersion.source_id == SupportSource.id)
             .where(
@@ -355,6 +372,22 @@ class SupportRetrievalService:
             },
         }
 
+    async def _query_vector(self, owner_id, query, provider, profile):
+        self._validate_provider_profile(provider, profile)
+
+        async def embed():
+            vectors = await provider.embed([query])
+            self._validate_provider_profile(provider, profile)
+            return self._validate_vectors(vectors, 1, profile["dimensions"])[0]
+
+        cache = self.query_cache
+        if cache is None:
+            record_cache("cache_disabled")
+            return await embed()
+        vector = await cache.get_or_create(cache.key(owner_id, query, profile), embed)
+        self._validate_provider_profile(provider, profile)
+        return vector
+
     async def search(
         self,
         owner_id: str,
@@ -376,13 +409,11 @@ class SupportRetrievalService:
         if scheme != "keyword":
             if provider is None:
                 raise RetrievalError("向量检索需要真实 embedding 配置")
-            self._validate_provider_profile(provider, profile)
-            query_vector = self._validate_vectors(
-                await provider.embed([query]), 1, profile["dimensions"]
-            )[0]
-            self._validate_provider_profile(provider, profile)
+            query_vector = await self._query_vector(owner_id, query, provider, profile)
 
         with self.sessions() as session:
+            # Both rankings (including lexical fallback) must see one corpus version.
+            session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
             hits = self._candidates_in_session(
                 session, owner_id, query, scheme=scheme, version_ids=version_ids,
                 profile=profile, query_vector=query_vector,

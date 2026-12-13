@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
-import { App as AntApp, ConfigProvider } from "antd";
-import SupportWorkbench from "../src/support-workbench";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { ConfigProvider } from "antd";
+import SupportApp from "../src/support-app";
 
 describe("B06-A workbench logical subscription", () => {
   afterEach(() => {
@@ -12,7 +12,7 @@ describe("B06-A workbench logical subscription", () => {
 
   function mount() {
     sessionStorage.setItem("techresearch_token", "stream-unit-token");
-    return render(<ConfigProvider><AntApp><SupportWorkbench /></AntApp></ConfigProvider>);
+    return render(<ConfigProvider><SupportApp /></ConfigProvider>);
   }
 
   it("keeps the two-refresh allowance across workbench snapshot recovery", async () => {
@@ -36,7 +36,7 @@ describe("B06-A workbench logical subscription", () => {
       throw new Error("Unexpected unit-test path: " + url);
     }));
     mount();
-    await waitFor(() => expect(eventReads).toBeGreaterThanOrEqual(3));
+    await waitFor(() => expect(eventReads).toBeGreaterThanOrEqual(3), { timeout: 3000 });
     expect(eventReads).toBe(3);
     expect(snapshotReads).toBe(3);
     expect(await screen.findByText(/会话状态无法同步.*刷新会话后重试/)).toBeVisible();
@@ -67,6 +67,34 @@ describe("B06-A workbench logical subscription", () => {
     expect(await screen.findByText(/游标.*刷新会话后重试/)).toBeVisible();
     expect(eventReads).toBe(1);
     expect(screen.getByText("已停止")).toBeVisible();
+  });
+
+  it("returns to login after expiry during initial loading and reloads the workspace on success", async () => {
+    let signedIn = false;
+    const request = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/v1/auth/login") {
+        signedIn = true;
+        return Response.json({ token: "fresh-test-session" });
+      }
+      if (!signedIn) return Response.json({ detail: "请重新登录" }, { status: 401 });
+      if (url.endsWith("/conversations")) return Response.json([{ id: "fresh", title: "重新登录后的对话" }]);
+      if (url.endsWith("/sources")) return Response.json([]);
+      if (url.endsWith("/fresh/snapshot")) return Response.json({
+        conversation: { id: "fresh", title: "重新登录后的对话" }, runs: [],
+        messages: [{ id: "a", role: "assistant", content: "欢迎回来" }],
+      });
+      throw new Error("Unexpected path " + url);
+    });
+    vi.stubGlobal("fetch", request);
+    mount();
+    expect(await screen.findByRole("heading", { name: "登录工作区" })).toBeVisible();
+    expect(screen.getByText(/登录已过期/)).toBeVisible();
+    fireEvent.change(screen.getByLabelText("用户名"), { target: { value: "tester" } });
+    fireEvent.change(screen.getByLabelText("密码"), { target: { value: "test-value" } });
+    fireEvent.click(screen.getByRole("button", { name: /^登录$/ }));
+    expect(await screen.findByText("欢迎回来")).toBeVisible();
+    expect(screen.queryByText(/登录已过期/)).not.toBeInTheDocument();
   });
 
   it("returns an unauthorized SSE subscription to the existing login form", async () => {

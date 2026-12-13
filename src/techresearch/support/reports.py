@@ -60,7 +60,8 @@ def _report_payload(
     observations: list[dict] = []
     failure: dict[str, str] | None = None
     seen: set[tuple] = set()
-    final_citations = None if run.attempt == 1 else []
+    # Only legacy first-attempt completions predate explicit message citations.
+    use_legacy_candidates = run.attempt == 1 and run.status == "completed"
     for event in events:
         payload = event.payload or {}
         if event.type in {"run.failed", "run.timed_out"} and event.attempt == run.attempt and run.status in {"failed", "timed_out"}:
@@ -71,7 +72,9 @@ def _report_payload(
             if event.type == "run.timed_out" and isinstance(payload.get("code"), str):
                 failure["code"] = payload["code"]
         elif event.type in {"message.finalized", "message.partial"} and "citations" in payload and event.attempt == run.attempt:
-            final_citations = payload["citations"]
+            use_legacy_candidates = False
+            final = payload["citations"]
+            citations = [item for item in final if isinstance(item, dict)] if isinstance(final, list) else []
         elif event.type == "retrieval.completed":
             observations.append(
                 {
@@ -80,6 +83,8 @@ def _report_payload(
                     "count": payload.get("count", 0),
                 }
             )
+            if not use_legacy_candidates:
+                continue
             for citation in payload.get("citations", []):
                 if not isinstance(citation, dict):
                     continue
@@ -101,7 +106,7 @@ def _report_payload(
         "status": run.status,
         "question": question,
         "answer": answer,
-        "citations": final_citations if final_citations is not None else citations,
+        "citations": citations,
         "observations": observations,
         "last_seq": run.next_seq,
     }

@@ -28,6 +28,8 @@ from .context_budget import ContextBuilder, bounded_observation, explicit_task_i
 from .diagnostic_mcp import DiagnosticError
 from .errors import StructuredRepairOutcomeUnknown
 from .evidence_coverage import CoverageError, CoveragePolicy, fingerprint
+from .query_plan import plan, select_query
+from .run_metrics import active_metrics
 from .task_answer import (
     FORMAT_VERSION,
     TASK_COMPOSE_SYSTEM,
@@ -129,6 +131,9 @@ class SupportGraphState(TypedDict, total=False):
     evidence_catalog: list[dict]
     citations: list[dict]
     result: dict[str, Any]
+    retrieval_profile_sha256: str | None
+    query_plan: dict | None
+    search_strategy: str
     coverage_policy_sha256: str
     coverage_scope: dict | None
     coverage_feedback: dict | None
@@ -138,6 +143,29 @@ class SupportGraphState(TypedDict, total=False):
 
 def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_event=None, journal=None):
     """Build the real graph; persistence is supplied by the worker boundary."""
+    scheme = getattr(engine, "retrieval_scheme", "hybrid")
+    planning = getattr(engine, "query_planning", False)
+    config = getattr(getattr(engine, "provider", None), "config", None)
+    fields = ("embedding_model", "embedding_dimensions", "model_base_url")
+    if scheme == "hybrid_rerank":
+        fields += ("rerank_model", "rerank_url")
+    retrieval_config = {"scheme": scheme, **{name: getattr(config, name, None) for name in fields}}
+    retrieval_profile = request_hash(retrieval_config)
+
+    def check_retrieval_profile(state):
+        saved = state.get("retrieval_profile_sha256")
+        # Older runs have no profile and always used hybrid.
+        if saved is None and scheme == "hybrid":
+            return
+        if saved != retrieval_profile:
+            raise ReActError("检索配置已变化，不能继续当前运行")
+
+    def observation_request(state):
+        request = {"action": state["action"]}
+        if state["action"]["kind"] == "retrieve" and scheme == "hybrid_rerank":
+            request.update(scheme=scheme, retrieval_profile_sha256=retrieval_profile)
+        return request
+
     def cancelled():
         return cancel_event is not None and cancel_event.is_set()
 
@@ -273,6 +301,10 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             "pending_observation": None, "pending_event": None,
             "decision_error": None, "repair_used": False,
             "action_feedback": None, "repeat_feedback_used": False,
+            "retrieval_profile_sha256": retrieval_profile,
+            # Persist the chosen plan itself. Resumes keep it even if the deployment
+            # toggle changes, and old checkpoints use their original unplanned path.
+            "query_plan": plan(state, tools) if planning and not engine.allowed_tools else None,
             "coverage_policy_sha256": coverage_identity, "coverage_scope": None,
             "coverage_feedback": None, "coverage_feedback_used": False, "coverage_abort": False,
         }
@@ -283,6 +315,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
     async def decide(state):
         if cancelled():
             return {"stop_reason": "cancelled"}
+        check_retrieval_profile(state)
         if engine.counter is None:
             engine.counter = QwenSizingCounter.from_directory(DEFAULT_RESOURCE_DIR)
         policy, _ = coverage_policy(state)
@@ -296,6 +329,12 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if response_format is not None and response_format.get("type") != "json_schema":
             response_format = None
         decision_system = SYSTEM if engine.allowed_tools or policy is not None else DOCUMENT_DECISION_SYSTEM
+        hint = state.get("query_plan")
+        if hint:
+            decision_system += (
+                "\nlimits.query_plan.topics 是由用户提问提取的检索建议。按需逐项查询，"
+                "保留原始参数名，只查尚缺的主题。不得把建议当作事实或工具授权。"
+            )
         built = ContextBuilder(engine.counter).build(
             system=decision_system, schema=AgentAction, question=state["question"],
             messages=state["messages"], confirmed_context=state["confirmed_context"],
@@ -305,6 +344,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             limits={
                 "max_steps": state["max_steps"], "max_tool_calls": state["max_tool_calls"],
                 "document_retrieval": document_retrieval_budget(state["observations"]),
+                **({"query_plan": hint} if hint else {}),
             },
             correction=state.get("decision_error"),
             action_feedback=state.get("action_feedback"),
@@ -367,6 +407,10 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                 "context_gaps": built.gaps,
             }
         action = AgentAction.model_validate(raw)
+        strategy = "direct"
+        if action.kind == "retrieve":
+            query, strategy = select_query(action.query, state["question"], hint, state["observations"])
+            action = action.model_copy(update={"query": query})
         public = {"kind": action.kind}
         for kind, name in (("retrieve", "query"), ("call_tool", "tool_name"), ("clarify", "question")):
             if action.kind == kind:
@@ -379,6 +423,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             accepted = await asyncio.to_thread(journal.commit, decision_key, operation_request, action.model_dump(), [("decision", public)])
             action = AgentAction.model_validate(accepted)
         return {**coverage, "action": action.model_dump(), "steps": step, "context_gaps": built.gaps,
+                "search_strategy": strategy,
                 "decision_error": None, "repair_used": state.get("repair_used", False) or repair}
 
     async def validate_action(state):
@@ -449,12 +494,13 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
     async def execute(state):
         if cancelled():
             return {"stop_reason": "cancelled"}
+        check_retrieval_profile(state)
         action = AgentAction.model_validate(state["action"])
         if action.kind == "call_tool" and action.tool_name not in engine.allowed_tools:
             raise ReActError("只允许登记的只读工具")
         confirmed = state["confirmed_context"]
         count = state["tool_calls"]
-        key, request = f"observation:{state['steps']}", {"action": state["action"]}
+        key, request = f"observation:{state['steps']}", observation_request(state)
         if journal is not None:
             saved = await asyncio.to_thread(journal.load, key, request)
             if saved is not None:
@@ -466,9 +512,15 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                 return restored
         if action.kind == "retrieve":
             search = engine.retrieval.search
-            options = retrieval_search_options(search, action.document_limit)
-            hits = await dispatch("retrieve", key, {**request, "scope": confirmed, **options},
-                lambda: search(engine.owner_id, action.query, engine.provider, **options))
+            options = retrieval_search_options(search, action.document_limit, scheme=scheme)
+            strategy = state.get("search_strategy", "direct")
+
+            async def retrieve():
+                if (metrics := active_metrics.get()) is not None:
+                    metrics.strategies[strategy] += 1
+                return await search(engine.owner_id, action.query, engine.provider, **options)
+
+            hits = await dispatch("retrieve", key, {**request, "scope": confirmed, **options}, retrieve)
             count += 1
             retained = hits[:MAX_RETRIEVAL_DOCUMENTS]
             observation = {
@@ -482,7 +534,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                 },
             }
             public = {"type": "retrieval.completed", "payload": {
-                "count": len(hits), "query": action.query, "citations": _public_citations(retained),
+                "strategy": strategy,
+                "scheme": scheme, "count": len(hits), "query": action.query, "citations": _public_citations(retained),
             }}
         else:
             if hasattr(engine.tools, "call_bounded"):
@@ -540,6 +593,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
     async def persist_observation(state):
         if cancelled() or state.get("stop_reason"):
             return {"stop_reason": "cancelled", "pending_observation": None, "pending_event": None}
+        check_retrieval_profile(state)
         observation = state["pending_observation"]
         public = state["pending_event"]
         if journal is None:
@@ -547,7 +601,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             await emit(public["type"], public["payload"])
         else:
             saved = await asyncio.to_thread(
-                journal.commit, f"observation:{state['steps']}", {"action": state["action"]},
+                journal.commit, f"observation:{state['steps']}", observation_request(state),
                 {"observation": observation, "event": public},
                 [("observation.recorded", observation), (public["type"], public["payload"])],
             )
@@ -595,6 +649,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
     async def compose_stream(state):
         if cancelled():
             return {"stop_reason": "cancelled"}
+        check_retrieval_profile(state)
         if not callable(getattr(engine.provider, "stream_text", None)):
             raise ReActError("供应商未配置回答流接口")
         if engine.counter is None:

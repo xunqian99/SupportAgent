@@ -538,6 +538,89 @@ describe("B06-A bounded recovery and stopped subscriptions", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
+  it("aborts a stalled handshake and reconnects after backoff from the saved cursor", async () => {
+    vi.useFakeTimers();
+    const first = deferred<Response>();
+    const fetcher = vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => new Response(frame(8)))
+      .mockImplementationOnce(() => first.promise);
+    const waits: number[] = [];
+    const received: number[] = [];
+    const stream = new SupportRunStream("r-bounded", {
+      fetcher, afterSeq: 7, heartbeatTimeoutMs: 500,
+      sleep: async (ms) => { waits.push(ms); },
+      onEvent: (event) => { received.push(event.seq); stream.stop(); },
+    });
+    const running = stream.start();
+    try {
+      const signal = fetcher.mock.calls[0][1]?.signal;
+      await vi.advanceTimersByTimeAsync(499);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal?.aborted).toBe(true);
+      expect(waits).toHaveLength(1);
+      expect(waits[0]).toBeGreaterThanOrEqual(800);
+      expect(waits[0]).toBeLessThanOrEqual(1200);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      const [url, init] = fetcher.mock.calls[1];
+      expect(String(url)).toContain("after_seq=7");
+      expect(new Headers(init?.headers).get("Last-Event-ID")).toBe("7");
+      expect(received).toEqual([8]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      stream.stop();
+      first.resolve(new Response(frame(9)));
+      await running;
+      vi.useRealTimers();
+    }
+  });
+
+  it("settles a stopped handshake even when fetch ignores abort and never retries it", async () => {
+    vi.useFakeTimers();
+    const pending = deferred<Response>();
+    const fetcher = vi.fn(() => pending.promise);
+    const statuses: string[] = [];
+    const stream = new SupportRunStream("r-bounded", {
+      fetcher, heartbeatTimeoutMs: 500, onStatus: (status) => statuses.push(status),
+    });
+    const settled = vi.fn();
+    const running = stream.start().then(settled);
+    try {
+      stream.stop();
+      expect(vi.getTimerCount()).toBe(0);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(settled).toHaveBeenCalledOnce();
+      expect(fetcher).toHaveBeenCalledOnce();
+      expect(statuses).toEqual(["stopped"]);
+    } finally {
+      pending.resolve(new Response(frame(1)));
+      await running;
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts response header timeouts against the reconnect limit", async () => {
+    vi.useFakeTimers();
+    const pending = deferred<Response>();
+    const fetcher = vi.fn(() => pending.promise);
+    const errors: StreamFailure[] = [];
+    const stream = new SupportRunStream("r-bounded", {
+      fetcher, heartbeatTimeoutMs: 500, maxReconnectAttempts: 1, sleep: async () => undefined,
+      onError: (error) => errors.push(error),
+    });
+    const running = stream.start();
+    try {
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(errors.map((error) => error.code)).toEqual(["network_unreachable"]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      stream.stop();
+      pending.resolve(new Response(frame(1)));
+      await running;
+      vi.useRealTimers();
+    }
+  });
+
   it("reconnects when a half-open stream misses heartbeat beyond heartbeatTimeoutMs", async () => {
     vi.useFakeTimers();
     let calls = 0;

@@ -737,17 +737,25 @@ class SupportEventStore:
             partial_gaps_by_run: dict[str, list[str]] = {}
             partial_attempts: dict[str, int] = {}
             citations_by_message: dict[str, list] = {}
+            metrics_by_attempt = {}
             if runs:
-                failed_events = session.scalars(
+                summary_events = session.scalars(
                     select(SupportRunEvent)
                     .where(
                         SupportRunEvent.run_id.in_([run.id for run in runs]),
-                        SupportRunEvent.type.in_(["run.failed", "run.timed_out", "run.partial", "message.finalized", "message.partial"]),
+                        SupportRunEvent.type.in_([
+                            "run.completed", "run.awaiting_input", "run.failed", "run.timed_out",
+                            "run.partial", "message.finalized", "message.partial",
+                        ]),
                     )
                     .order_by(SupportRunEvent.seq)
                 )
-                for event in failed_events:
+                for event in summary_events:
                     payload = event.payload if isinstance(event.payload, dict) else {}
+                    if event.type.startswith("run.") and isinstance(payload.get("metrics"), dict):
+                        metrics_by_attempt[event.run_id, event.attempt] = payload["metrics"]
+                    if event.type in {"run.completed", "run.awaiting_input"}:
+                        continue
                     if event.type == "run.partial":
                         raw_gaps = payload.get("gaps")
                         if isinstance(raw_gaps, list) and any(isinstance(item, str) and item for item in raw_gaps):
@@ -768,6 +776,8 @@ class SupportEventStore:
             run_payloads = []
             for run in runs:
                 payload = self._run(run)
+                if (metrics := metrics_by_attempt.get((run.id, run.attempt))) and run.status in TERMINAL:
+                    payload["metrics"] = metrics
                 if run.status in {"failed", "timed_out"} and failure_attempts.get(run.id) == run.attempt:
                     payload["error"] = failure_by_run[run.id]
                 elif run.status == "partial" and partial_attempts.get(run.id) == run.attempt:

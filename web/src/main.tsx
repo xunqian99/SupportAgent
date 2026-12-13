@@ -1,8 +1,8 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
-import { App as AntApp, ConfigProvider } from "antd";
+import { ConfigProvider } from "antd";
 import zhCN from "antd/locale/zh_CN";
-import SupportWorkbench from "./support-workbench";
+import SupportApp from "./support-app";
 import "./styles.css";
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
@@ -41,9 +41,7 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
         },
       }}
     >
-      <AntApp>
-        <SupportWorkbench />
-      </AntApp>
+      <SupportApp />
     </ConfigProvider>
   </React.StrictMode>,
 );

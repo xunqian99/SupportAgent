@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -39,6 +40,9 @@ class Settings(BaseSettings):
     chat_model: str = "qwen-plus"
     support_compose_thinking: bool = False
     support_decision_json_schema: bool = False
+    support_retrieval_scheme: Literal["hybrid", "hybrid_rerank"] = "hybrid"
+    support_query_planning: bool = True
+    support_query_cache_ttl_seconds: int = Field(default=0, ge=0, le=86400)
     embedding_model: str = "text-embedding-v4"
     embedding_dimensions: int = Field(default=1024, ge=1024, le=1024)
     rerank_model: str = "qwen3-rerank"

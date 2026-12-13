@@ -2,12 +2,13 @@
 
 import json
 from copy import deepcopy
+from types import SimpleNamespace
 
 import pytest
 from langgraph.checkpoint.memory import InMemorySaver
 from pydantic import ValidationError
 
-from techresearch.support.agent import AgentAction, SupportReActEngine
+from techresearch.support.agent import AgentAction, ReActError, SupportReActEngine
 from techresearch.support.context_budget import canonical_json
 from techresearch.support.graph import build_support_graph
 
@@ -49,13 +50,13 @@ class LegacyRetrieval(Retrieval):
         return deepcopy(self.hits[query])
 
 
-def engine(actions, retrieval, counter, events=None):
+def engine(actions, retrieval, counter, events=None, **options):
     def record(kind, payload):
         if events is not None:
             events.append((kind, deepcopy(payload)))
 
     return SupportReActEngine(
-        Provider(actions), retrieval, None, owner_id="owner", counter=counter, event_hook=record,
+        Provider(actions), retrieval, None, owner_id="owner", counter=counter, event_hook=record, **options,
     )
 
 
@@ -93,6 +94,57 @@ def test_document_limit_is_a_strict_bounded_integer(invalid):
 def test_finish_cannot_carry_a_retrieval_limit():
     with pytest.raises(ValidationError):
         AgentAction.model_validate({**FINISH, "document_limit": 5})
+
+
+def test_chat_scheme_is_server_controlled():
+    with pytest.raises(ValidationError):
+        AgentAction.model_validate(retrieve("expiration", scheme="hybrid_rerank"))
+    with pytest.raises(ReActError):
+        engine([], Retrieval({}), None, retrieval_scheme="keyword")
+
+
+async def test_chat_rerank_uses_one_retrieval_and_the_requested_limit(support_sizing_counter):
+    retrieval = Retrieval({"expiration": batch("expiration", 8)})
+    events = []
+    product = engine([retrieve("expiration", document_limit=3), FINISH], retrieval,
+                     support_sizing_counter, events, retrieval_scheme="hybrid_rerank")
+    result = await product.run(QUERY, max_tool_calls=1)
+
+    assert result.status == "completed" and result.tool_calls == 1
+    assert retrieval.calls == [("owner", "expiration", {"scheme": "hybrid_rerank", "limit": 3})]
+    assert budget(product)["remaining_document_slots"] == 13
+    assert next(data for kind, data in events if kind == "retrieval.completed")["scheme"] == "hybrid_rerank"
+
+
+@pytest.mark.parametrize("change", [
+    "enable", "disable", "rerank_model", "rerank_url", "embedding_model", "model_base_url", None,
+])
+async def test_retrieval_checkpoint_binds_strategy_and_reranker(support_sizing_counter, change):
+    retrieval = Retrieval({"expiration": batch("expiration", 2)})
+    checkpointer = InMemorySaver()
+    config = {"configurable": {"thread_id": "strategy"}, "recursion_limit": 150}
+    initial = {"question": QUERY, "max_steps": 12, "max_tool_calls": 20}
+    default = change in {"embedding_model", "model_base_url"}
+    first = engine([retrieve("expiration")], retrieval, support_sizing_counter,
+                   retrieval_scheme="hybrid" if default or change == "enable" else "hybrid_rerank")
+    first.provider.config = SimpleNamespace(rerank_model="rank-a", rerank_url="https://endpoint.invalid/rank")
+    graph = build_support_graph(first, checkpointer=checkpointer)
+    await graph.ainvoke(initial, config, interrupt_before=["execute"], durability="sync")
+
+    second = engine([FINISH], retrieval, support_sizing_counter,
+                    retrieval_scheme="hybrid" if default or change == "disable" else "hybrid_rerank")
+    second.provider.config = deepcopy(first.provider.config)
+    if default or change in {"rerank_model", "rerank_url"}:
+        setattr(second.provider.config, change, "changed")
+    restored = build_support_graph(second, checkpointer=checkpointer)
+    if change is not None:
+        with pytest.raises(ReActError, match="检索"):
+            await restored.ainvoke(None, config, durability="sync")
+        assert not retrieval.calls
+    else:
+        result = await restored.ainvoke(None, config, durability="sync")
+        assert result["result"]["status"] == "completed"
+        assert retrieval.calls == [("owner", "expiration", {"scheme": "hybrid_rerank"})]
 
 
 async def test_document_plan_carries_actual_slots_and_preserves_sixth_ranked_direct_evidence(

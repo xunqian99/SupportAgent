@@ -1,46 +1,52 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Alert, App, Button, Drawer, Empty, Input, Layout, List, Space, Tag } from "antd";
 import { ArrowUpOutlined, BookOutlined, CheckOutlined, CloseOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, FileSearchOutlined, FormOutlined, MenuOutlined, MessageOutlined, ReloadOutlined, SearchOutlined, StopOutlined, UploadOutlined } from "@ant-design/icons";
 import { SupportRunStream, type SupportRunEvent } from "./support-stream";
 import { token } from "./client";
+import { BrandMark } from "./brand-mark";
+import { RunMetrics } from "./run-metrics";
 import { projectSupportEvent, type Message, type Snapshot, type Citation, type ConfirmedContext } from "./support-projection";
-import Markdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import type { Environment, ScopePatch } from "./diagnostic-scope";
 
-const AssistantMarkdown = memo(function AssistantMarkdown({ content }: { content: string }) {
-  return (
-    <div className="support-markdown">
-      <Markdown
-        remarkPlugins={[remarkGfm]}
-        skipHtml
-        disallowedElements={["img"]}
-        components={{
-          a: ({ href, children }) => href
-            ? <a href={href} target="_blank" rel="noreferrer">{children}</a>
-            : <>{children}</>,
-          table: ({ children }) => <div className="support-markdown-table"><table>{children}</table></div>,
-        }}
-      >{content}</Markdown>
-    </div>
-  );
-});
+const AssistantMarkdown = lazy(() => import("./assistant-markdown"));
+const DiagnosticScope = lazy(() => import("./diagnostic-scope"));
+const loadEnvironments = (signal: AbortSignal) => supportApi<Environment[]>("/environments", { signal });
 
-function BrandMark() {
-  return (
-    <svg className="support-brand-mark" width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <rect x="3.5" y="3.5" width="17" height="17" rx="4.5" stroke="currentColor" strokeWidth="1.6" />
-      <path d="M8 9.25h8M8 12.75h5.25M8 16.25h3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
-      <circle cx="16.25" cy="15.75" r="2" fill="currentColor" />
-    </svg>
-  );
-}
+type ScopedChange = { context_patch: ScopePatch; expected_context_revision: number };
+type Submission = { content: string; client_message_id: string } & Partial<ScopedChange>;
+
 type Conversation = { id: string; title: string; created_at: string };
-type Source = { id: string; title: string; uri: string; current_version_id?: string | null };
+const retrievalLabels = {
+  pending: "解析中",
+  failed: "解析失败",
+  keyword_only: "仅可关键词检索",
+  model_unconfigured: "模型未配置，可关键词检索",
+  profile_mismatch: "需重建向量索引",
+  chat_ready: "可用于聊天检索",
+};
+type RetrievalStatus = keyof typeof retrievalLabels;
+type Source = { id: string; title: string; uri: string; current_version_id?: string | null; retrieval_status?: RetrievalStatus };
 type SourceArtifact = { id: string; kind: string; media_type?: string; byte_size?: number; sha256?: string };
-type SourceVersion = { id: string; status: string; is_current?: boolean; artifacts?: SourceArtifact[]; page_count?: number | null };
+type SourceVersion = { id: string; status: string; retrieval_status?: RetrievalStatus; is_current?: boolean; artifacts?: SourceArtifact[]; page_count?: number | null };
 type SourcePreview = { source: Source; version: SourceVersion; document?: { body?: string; blocks?: unknown[]; [key: string]: unknown }; artifact?: SourceArtifact };
 type SearchHit = { chunk_id: string; title?: string; uri?: string; text: string; start: number; end: number; page?: number | null; citation?: { quote?: string; start?: number; end?: number } };
-type IngestionJob = { job_id: string; status: string; error_code?: string | null };
+type IngestionJob = { job_id: string; status: string; error_code?: string | null; source_id?: string; version_id?: string };
+
+function canIndex({ source, version }: SourcePreview) {
+  return version.status === "ready" && version.is_current === true && source.current_version_id === version.id
+    && (version.retrieval_status === "keyword_only" || version.retrieval_status === "profile_mismatch");
+}
+
+function citationText(citation: Citation) {
+  if (citation.kind !== "runtime") return citation.quote || citation.title || "未保存摘录";
+  const fields = [
+    citation.tool_name && `工具 ${citation.tool_name}`,
+    citation.environment_id && `环境 ${citation.environment_id}`,
+    citation.observed_at && `采样时间 ${citation.observed_at}`,
+    citation.observation_id && `采样编号 ${citation.observation_id}`,
+  ];
+  return fields.filter(Boolean).join(" · ") || citation.quote || "未保存采样信息";
+}
 const uploadMediaTypes: Record<string, string> = {
   md: "text/markdown",
   markdown: "text/markdown",
@@ -74,9 +80,10 @@ type RecoveryAccepted = {
   accepted_seq?: number;
 };
 const finishedStatuses = ["completed", "partial", "failed", "cancelled", "timed_out", "awaiting_input"];
-async function supportApi<T>(path: string, options: RequestInit = {}): Promise<T> {
+async function supportFetch(path: string, options: RequestInit = {}) {
+  const session = token();
   const headers = new Headers(options.headers);
-  headers.set("Authorization", "Bearer " + token());
+  headers.set("Authorization", "Bearer " + session);
   if (!(options.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");
   }
@@ -85,6 +92,15 @@ async function supportApi<T>(path: string, options: RequestInit = {}): Promise<T
     cache: "no-store",
     headers,
   });
+  if (response.status === 401 && session && session === token()) {
+    sessionStorage.removeItem("techresearch_token");
+    window.dispatchEvent(new Event("session-expired"));
+  }
+  return response;
+}
+
+async function supportApi<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const response = await supportFetch(path, options);
   if (!response.ok) {
     const body = await response.json().catch(() => ({ detail: "请求失败" }));
     throw new SupportApiError(typeof body.detail === "string" ? body.detail : "请求失败", response.status);
@@ -103,9 +119,12 @@ function snapshotError(value: Snapshot): string {
   return `${run.status === "timed_out" ? "运行超时" : "运行失败"}：${run.error.type || "UnknownError"}：${run.error.message || "后台运行失败"}`;
 }
 
+export function WorkspacePage() {
+  return <App><SupportWorkbench /></App>;
+}
+
 export default function SupportWorkbench() {
   const { message: toast } = App.useApp();
-  const [logged, setLogged] = useState(Boolean(token()));
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [editingConversationId, setEditingConversationId] = useState<string>();
   const [editingTitle, setEditingTitle] = useState("");
@@ -118,6 +137,8 @@ export default function SupportWorkbench() {
   const [sourcePreview, setSourcePreview] = useState<SourcePreview>();
   const [originalUrl, setOriginalUrl] = useState<string>();
   const [sourceBusy, setSourceBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [indexing, setIndexing] = useState(false);
   const [confirmDeleteSourceId, setConfirmDeleteSourceId] = useState<string>();
   const [deletingSourceId, setDeletingSourceId] = useState<string>();
   const [searchHits, setSearchHits] = useState<SearchHit[]>([]);
@@ -136,16 +157,17 @@ export default function SupportWorkbench() {
   const [streamStatus, setStreamStatus] = useState<"connected" | "reconnecting" | "stopped">("stopped");
   const [tools, setTools] = useState<DisplayTool[]>([]);
   const [toolsOpen, setToolsOpen] = useState(false);
-  const [authMode, setAuthMode] = useState<"login" | "register">("login");
-  const [username, setUsername] = useState("");
-  const [password, setPassword] = useState("");
-  const [authBusy, setAuthBusy] = useState(false);
   const uploadInputRef = useRef<HTMLInputElement>(null);
   const [uploadBusy, setUploadBusy] = useState(false);
   const [uploadNotice, setUploadNotice] = useState<{ text: string; error?: boolean }>();
   const [citationOpen, setCitationOpen] = useState<Citation[]>([]);
   const streamRef = useRef<SupportRunStream | undefined>(undefined);
   const [uncertainSend, setUncertainSend] = useState(false);
+  const [scopeOpen, setScopeOpen] = useState(false);
+  const [scopeChange, setScopeChange] = useState<ScopedChange>();
+  const [scopeConflict, setScopeConflict] = useState(false);
+  const scopeStale = scopeConflict || Boolean(!uncertainSend && scopeChange &&
+    scopeChange.expected_context_revision !== (snapshot?.conversation.context_revision ?? 0));
   const [pendingRecovery, setPendingRecovery] = useState<RecoveryRequest>();
   const recoveryRequestRef = useRef<RecoveryRequest | undefined>(undefined);
   const sendingRef = useRef(false);
@@ -169,7 +191,7 @@ export default function SupportWorkbench() {
     setStreamStatus("stopped");
     return epoch;
   }
-  const submissionRef = useRef<{ conversationId: string; body: { content: string; client_message_id: string } } | undefined>(undefined);
+  const submissionRef = useRef<{ conversationId: string; body: Submission } | undefined>(undefined);
 
   const loadConversations = useCallback(async () => {
     if (!token()) return;
@@ -182,6 +204,7 @@ export default function SupportWorkbench() {
     if (!token()) return;
     const items = await supportApi<Source[]>("/sources");
     setSources(items);
+    return items;
   }, []);
 
   const loadSnapshot = useCallback(async (conversation: Conversation, epoch = beginEpoch(), preserveError = false) => {
@@ -273,21 +296,21 @@ export default function SupportWorkbench() {
   }
 
   useEffect(() => {
-    const expired = () => { ++epochRef.current; ++snapshotRequestRef.current; setLogged(false); streamRef.current?.stop(); };
-    window.addEventListener("session-expired", expired);
-    return () => { ++epochRef.current; ++snapshotRequestRef.current; window.removeEventListener("session-expired", expired); streamRef.current?.stop(); };
+    return () => { ++epochRef.current; ++snapshotRequestRef.current; streamRef.current?.stop(); };
   }, []);
 
   useEffect(() => {
-    if (!logged) return;
     loadConversations().catch((err) => setError(err instanceof Error ? err.message : "会话加载失败"));
     loadSources().catch((err) => setError(err instanceof Error ? err.message : "资料加载失败"));
-  }, [logged, loadConversations, loadSources]);
+  }, [loadConversations, loadSources]);
 
   useEffect(() => {
     if (!current) return;
     setSnapshot(undefined);
     setUncertainSend(false);
+    setScopeOpen(false);
+    setScopeChange(undefined);
+    setScopeConflict(false);
     setDraft("");
     setError("");
     submissionRef.current = undefined;
@@ -391,11 +414,12 @@ export default function SupportWorkbench() {
   }
 
   async function send() {
+    if (scopeOpen || scopeStale) return;
     if (!current || !snapshot || snapshot.conversation.id !== current.id || !draft.trim() || busy || sendingRef.current || recoveryRequestRef.current || snapshot.runs.some((run) => ["queued", "running"].includes(run.status))) return;
     const conversation = current;
     const submission = submissionRef.current?.conversationId === conversation.id ? submissionRef.current : {
       conversationId: conversation.id,
-      body: { content: draft.trim(), client_message_id: crypto.randomUUID() },
+      body: { content: draft.trim(), client_message_id: crypto.randomUUID(), ...scopeChange },
     };
     const epoch = beginEpoch();
     submissionRef.current = submission;
@@ -417,6 +441,7 @@ export default function SupportWorkbench() {
       } : previous);
       setDraft("");
       setUncertainSend(false);
+      setScopeChange(undefined);
       submissionRef.current = undefined;
       startStream(result.run_id, 0, conversation, epoch);
     } catch (err) {
@@ -424,7 +449,10 @@ export default function SupportWorkbench() {
       if (err instanceof SupportApiError && err.status === 409) {
         submissionRef.current = undefined;
         setUncertainSend(false);
-        setError("会话状态已变化。正在刷新，请稍后重新发送。");
+        const changed = Boolean(submission.body.context_patch);
+        setScopeConflict(changed);
+        setScopeChange(undefined);
+        setError(changed ? "" : "会话状态已变化。正在刷新，请稍后重新发送。");
         await loadSnapshot(conversation, epoch, true);
       } else {
         const uncertain = !(err instanceof SupportApiError) || err.status >= 500;
@@ -520,27 +548,6 @@ export default function SupportWorkbench() {
     }
   }
 
-  async function authenticate() {
-    if (!username.trim() || password.length < 1 || authBusy) return;
-    setAuthBusy(true);
-    setError("");
-    try {
-      const response = await fetch(`/api/v1/auth/${authMode}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username: username.trim(), password }),
-      });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok || typeof body.token !== "string") throw new Error(typeof body.detail === "string" ? body.detail : "登录失败");
-      sessionStorage.setItem("techresearch_token", body.token);
-      setLogged(true);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "登录失败");
-    } finally {
-      setAuthBusy(false);
-    }
-  }
-
   async function uploadDocument(file: File) {
     if (uploadBusy) return;
     setUploadBusy(true);
@@ -581,6 +588,7 @@ export default function SupportWorkbench() {
         });
       }
       setUploadNotice({ text: `正在解析 ${file.name}` });
+      const { source_id, version_id } = job;
       const terminalStatuses = ["ready", "deduplicated", "failed", "cancelled"];
       const maxPolls = mediaType === "application/pdf" ? 90 : 30;
       for (let attempt = 0; attempt < maxPolls && !terminalStatuses.includes(job.status); attempt += 1) {
@@ -592,14 +600,56 @@ export default function SupportWorkbench() {
       if (job.status === "failed" || job.status === "cancelled") {
         throw new Error(job.error_code ? `文档解析失败（${job.error_code}）` : "文档解析未完成，请重试。");
       }
-      await loadSources();
+      const items = await loadSources();
+      const status = items?.find((item) =>
+        version_id && item.id === source_id && item.current_version_id === version_id
+      )?.retrieval_status;
       setUploadNotice({
-        text: terminalStatuses.includes(job.status) ? `已导入 ${file.name}` : `已提交 ${file.name}，仍在解析`,
+        text: terminalStatuses.includes(job.status)
+          ? `已导入 ${file.name}${status ? "，" + retrievalLabels[status] : ""}`
+          : `已提交 ${file.name}，仍在解析`,
       });
     } catch (err) {
       setUploadNotice({ text: err instanceof Error ? err.message : "文档导入失败", error: true });
     } finally {
       setUploadBusy(false);
+    }
+  }
+
+  async function refreshSources() {
+    setRefreshing(true);
+    setUploadNotice(undefined);
+    try {
+      const items = await loadSources();
+      setSourcePreview((preview) => {
+        if (!preview) return;
+        const source = items?.find((item) => item.id === preview.source.id);
+        if (!source || source.current_version_id !== preview.version.id) return;
+        return { ...preview, source, version: { ...preview.version, retrieval_status: source.retrieval_status } };
+      });
+    } catch {
+      toast.error("文档状态刷新失败，请稍后重试。");
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  async function indexSource(preview: SourcePreview) {
+    if (indexing || !canIndex(preview)) return;
+    setIndexing(true);
+    try {
+      const { source, version } = preview;
+      await supportApi(`/sources/${source.id}/index?expected_version_id=${encodeURIComponent(version.id)}`, { method: "POST" });
+    } catch (err) {
+      if (err instanceof SupportApiError && err.status === 409) {
+        closeSourcePreview();
+        toast.warning("文档版本已变更，请重新打开当前版本。");
+      } else {
+        toast.error(err instanceof Error ? err.message : "向量索引建立失败。");
+      }
+    } finally {
+      await refreshSources();
+      setIndexing(false);
     }
   }
 
@@ -633,10 +683,7 @@ export default function SupportWorkbench() {
     setSourceBusy(true);
     setError("");
     try {
-      const response = await fetch(`/api/v2/sources/${sourcePreview.source.id}/versions/${sourcePreview.version.id}/original`, {
-        method: "GET",
-        headers: { Authorization: `Bearer ${token()}` },
-      });
+      const response = await supportFetch(`/sources/${sourcePreview.source.id}/versions/${sourcePreview.version.id}/original`, { method: "GET" });
       if (!response.ok) throw new Error("原始文件读取失败");
       if (originalUrl) URL.revokeObjectURL(originalUrl);
       setOriginalUrl(URL.createObjectURL(await response.blob()));
@@ -704,7 +751,7 @@ export default function SupportWorkbench() {
 
   function exportConversation() {
     if (!snapshot) return;
-    const markdown = [`# ${snapshot.conversation.title}`, "", ...snapshot.messages.map((item) => `## ${item.role === "user" ? "用户" : "SupportAgent"}\n\n${item.content}\n${item.citations?.map((citation, index) => `\n> [${citation.id || index + 1}] ${citation.quote}`).join("") || ""}`)].join("\n");
+    const markdown = [`# ${snapshot.conversation.title}`, "", ...snapshot.messages.map((item) => `## ${item.role === "user" ? "用户" : "SupportAgent"}\n\n${item.content}\n${item.citations?.map((citation, index) => `\n> [${citation.id || index + 1}] ${citationText(citation)}`).join("") || ""}`)].join("\n");
     const url = URL.createObjectURL(new Blob([markdown], { type: "text/markdown;charset=utf-8" }));
     const anchor = document.createElement("a");
     anchor.href = url;
@@ -745,37 +792,13 @@ export default function SupportWorkbench() {
     }
   }
 
-  if (!logged) {
-    return (
-      <main className="support-login">
-        <section className="support-auth-card">
-          <div className="support-auth-brand">
-            <BrandMark />
-            <span>SupportAgent</span>
-          </div>
-          <h1>{authMode === "login" ? "登录工作区" : "创建工作区"}</h1>
-          <p className="support-auth-sub">会话、资料和引用只对你的账户可见。</p>
-          <form onSubmit={(event) => { event.preventDefault(); void authenticate(); }}>
-            <div className="support-auth-fields">
-              <div className="support-field">
-                <label htmlFor="support-username">用户名</label>
-                <Input id="support-username" size="large" value={username} onChange={(event) => setUsername(event.target.value)} autoComplete="username" required />
-              </div>
-              <div className="support-field">
-                <label htmlFor="support-password">密码</label>
-                <Input.Password id="support-password" size="large" value={password} onChange={(event) => setPassword(event.target.value)} autoComplete={authMode === "login" ? "current-password" : "new-password"} required />
-              </div>
-            </div>
-            <Button type="primary" htmlType="submit" size="large" block loading={authBusy} aria-label={authMode === "login" ? "登录" : "创建账户"}>{authMode === "login" ? "登录" : "创建账户"}</Button>
-          </form>
-          <Button type="link" className="support-auth-switch" onClick={() => setAuthMode((mode) => mode === "login" ? "register" : "login")}>{authMode === "login" ? "首次使用，创建账户" : "已有账户，去登录"}</Button>
-          {error && <Alert type="error" showIcon message={error} />}
-        </section>
-      </main>
-    );
-  }
-
   const activeRun = snapshot?.runs.slice().reverse().find((run) => ["queued", "running"].includes(run.status));
+  // Restored runs may have several drafts or only the question if generation failed.
+  const lastMessageByRun = new Map(snapshot?.messages.map(({ run_id, id }) => [run_id, id] as const));
+  const runsById = new Map(snapshot?.runs.map((run) => [run.id, run] as const));
+  const canEditScope = !busy && !uncertainSend && !activeRun && !pendingRecovery;
+  const scopeConversation = current && snapshot?.conversation.id === current.id ? snapshot.conversation : undefined;
+  const pendingScope = scopeChange?.context_patch;
   const latestRun = snapshot?.runs.at(-1);
   const canRetry = Boolean(latestRun && finishedStatuses.includes(latestRun.status)) || pendingRecovery?.operation === "retry";
   const canResume = Boolean(latestRun && ["failed", "partial", "timed_out"].includes(latestRun.status) && latestRun.attempt === 1) || pendingRecovery?.operation === "resume";
@@ -935,6 +958,9 @@ export default function SupportWorkbench() {
         <section className="support-sources" aria-label="文档库">
           <div className="support-section-head">
             <h2>文档库</h2>
+            <Button type="text" size="small" title="刷新文档状态" aria-label="刷新文档状态"
+              icon={<ReloadOutlined />} loading={refreshing} disabled={sourceBusy || uploadBusy || indexing || !!deletingSourceId}
+              onClick={() => void refreshSources()} />
           </div>
           <List dataSource={visibleSources} locale={{ emptyText: "暂无文档" }} loading={sourceBusy} renderItem={(item) => (
             <List.Item>
@@ -967,7 +993,10 @@ export default function SupportWorkbench() {
                     onClick={() => void openSource(item)}
                   >
                     <BookOutlined aria-hidden="true" />
-                    <span>{item.title}</span>
+                    <span className="support-source-label">
+                      <span>{item.title}</span>
+                      {item.retrieval_status && <small>{retrievalLabels[item.retrieval_status]}</small>}
+                    </span>
                   </button>
                   <button
                     type="button"
@@ -1030,9 +1059,13 @@ export default function SupportWorkbench() {
                     {item.status === "partial" && <Tag color="orange">部分完成</Tag>}
                   </div>
                   {item.role === "assistant"
-                    ? <AssistantMarkdown content={item.content || "正在生成…"} />
+                    ? <Suspense fallback={<p>{item.content || "正在生成…"}</p>}>
+                      <AssistantMarkdown content={item.content || "正在生成…"} />
+                    </Suspense>
                     : <p>{item.content}</p>}
                   {item.citations?.length ? <div className="support-message-actions"><Button type="default" size="small" icon={<FileSearchOutlined />} aria-label="查看引用" onClick={() => setCitationOpen(item.citations || [])}>查看引用（{item.citations.length}）</Button></div> : null}
+                  {lastMessageByRun.get(item.run_id) === item.id &&
+                    <RunMetrics run={runsById.get(item.run_id)} />}
                 </article>
               ))}
               {tools.length > 0 && <section className="support-tools"><button type="button" className="support-tools-toggle" onClick={() => setToolsOpen((value) => !value)}>工具调用（{tools.length}）{toolsOpen ? " ▲" : " ▼"}</button>{toolsOpen && tools.map((item) => <div key={item.id} className="support-tool"><strong>{item.title}</strong><Tag>{item.status}</Tag><pre>{item.detail}</pre></div>)}</section>}
@@ -1040,23 +1073,87 @@ export default function SupportWorkbench() {
           </div>
           <div className="support-composer-dock">
             <footer className="support-composer">
+              {scopeConversation && (scopeStale || pendingScope) && (
+                <div className="support-pending-scope">
+                  {scopeStale ? <span role="alert">会话状态已变化，请重新确认诊断范围。</span>
+                    : <span role="status">待发送 · {pendingScope?.environment_id
+                      ? [pendingScope.environment_id, pendingScope.service_id, pendingScope.component_version,
+                          pendingScope.time_range && "已选时间范围"].filter(Boolean).join(" / ")
+                      : "清除诊断范围"}</span>}
+                  <Button size="small" type="text" disabled={!canEditScope}
+                    onClick={() => { setScopeChange(undefined); setScopeConflict(false); }}>
+                    {scopeStale ? "沿用已保存范围" : "撤销"}
+                  </Button>
+                </div>
+              )}
               <Input.TextArea aria-label="输入问题" variant="borderless" value={draft} readOnly={uncertainSend || busy || Boolean(pendingRecovery)} onChange={(event) => setDraft(event.target.value)} onPressEnter={(event) => { if (!event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); void send(); } }} placeholder={current ? "输入技术问题，或补充诊断线索" : "新建会话后输入问题"} autoSize={{ minRows: 2, maxRows: 5 }} />
               <div className="support-composer-bar">
+                {scopeConversation && <Button className="support-scope-trigger" type="text" aria-label="现场诊断"
+                  disabled={!canEditScope} aria-haspopup="dialog" onClick={() => setScopeOpen(true)}>
+                  现场诊断{scopeConversation.confirmed_context?.environment_id ? " · 已确认" : ""}
+                </Button>}
                 <span className="support-composer-tip">Enter 发送 · Shift+Enter 换行</span>
                 <Space wrap className="support-composer-actions">
                   {canRetry && <Button aria-label="重新尝试" disabled={busy || uncertainSend || (Boolean(activeRun) && !pendingRecovery) || (Boolean(pendingRecovery) && pendingRecovery?.operation !== "retry")} onClick={() => void recover("retry")}>重新尝试</Button>}
                   {canResume && <Button aria-label="继续原运行" disabled={busy || uncertainSend || (Boolean(activeRun) && !pendingRecovery) || (Boolean(pendingRecovery) && pendingRecovery?.operation !== "resume")} onClick={() => void recover("resume")}>继续原运行</Button>}
                   <Button type="text" danger={Boolean(activeRun)} icon={<StopOutlined />} disabled={!activeRun || busy} onClick={cancel} aria-label="取消运行" title="取消运行" />
-                  <Button type="primary" shape="circle" className="support-send" icon={<ArrowUpOutlined />} aria-label="发送" title="发送" onClick={send} loading={busy} disabled={!draft.trim() || !current || !snapshot || Boolean(activeRun) || Boolean(pendingRecovery)} />
+                  <Button type="primary" shape="circle" className="support-send" icon={<ArrowUpOutlined />} aria-label="发送" title="发送" onClick={send} loading={busy} disabled={!draft.trim() || !current || !snapshot || scopeOpen || scopeStale || Boolean(activeRun) || Boolean(pendingRecovery)} />
                 </Space>
               </div>
             </footer>
           </div>
         </div>
       </Layout.Content>
-      <Drawer title="引用" width="min(520px, 100vw)" open={citationOpen.length > 0} onClose={() => setCitationOpen([])}><div className="support-citations">{citationOpen.map((citation, index) => <article key={`${citation.id || index}-${citation.quote}`}><strong>{citation.id || `[${index + 1}]`} {citation.title || "来源"}</strong>{citation.page ? <small>第 {citation.page} 页</small> : null}<blockquote>{citation.quote}</blockquote>{citation.uri && <a href={citation.uri} target="_blank" rel="noreferrer">打开来源</a>}</article>)}</div></Drawer>
+      {scopeOpen && canEditScope && scopeConversation && (
+        <Suspense fallback={<span role="status">正在打开现场诊断…</span>}>
+          <DiagnosticScope key={scopeConversation.id + ":" + scopeConversation.context_revision}
+            saved={scopeConversation.confirmed_context ?? {}}
+            pending={scopeStale ? undefined : pendingScope} load={loadEnvironments}
+            onClose={() => setScopeOpen(false)}
+            onConfirm={(context_patch) => {
+              setScopeChange({ context_patch, expected_context_revision: scopeConversation.context_revision ?? 0 });
+              setScopeOpen(false);
+              setScopeConflict(false);
+            }} />
+        </Suspense>
+      )}
+      <Drawer title="引用" width="min(520px, 100vw)" open={citationOpen.length > 0} onClose={() => setCitationOpen([])}>
+        <div className="support-citations">{citationOpen.map((citation, index) => (
+          <article key={citation.id || index}>
+            <strong>{citation.id || `[${index + 1}]`} {citation.title || (citation.kind === "runtime" ? "运行采样" : "来源")}</strong>
+            {citation.page ? <small>第 {citation.page} 页</small> : null}
+            <blockquote>{citationText(citation)}</blockquote>
+            {citation.uri && <a href={citation.uri} target="_blank" rel="noreferrer">打开来源</a>}
+          </article>
+        ))}</div>
+      </Drawer>
       <Drawer title={sourcePreview?.source.title || "资料预览"} width="min(560px, 100vw)" open={Boolean(sourcePreview)} onClose={closeSourcePreview}>
-        {sourcePreview && <div className="support-source-preview"><Tag color={sourcePreview.version.status === "ready" ? "green" : "orange"}>{sourcePreview.version.id} · {sourcePreview.version.status}</Tag><p className="secondary">{sourcePreview.source.uri}</p>{sourcePreview.version.artifacts?.some((item) => item.kind === "original") && <Button loading={sourceBusy} onClick={() => void openOriginal()} aria-label="打开原始文件">打开原始文件</Button>}{sourcePreview.document?.body ? <pre>{sourcePreview.document.body}</pre> : <Empty description="该版本尚无解析正文" />}{originalUrl && sourcePreview.version.artifacts?.find((item) => item.kind === "original")?.media_type === "application/pdf" && <iframe title="原始文件预览" src={originalUrl} className="support-original-preview" />}{originalUrl && sourcePreview.version.artifacts?.find((item) => item.kind === "original")?.media_type !== "application/pdf" && <a href={originalUrl} download={`${sourcePreview.source.title || "source"}-original`}>下载原始文件</a>}</div>}
+        {sourcePreview && <div className="support-source-preview">
+          {sourcePreview.version.retrieval_status ? (
+            <Space wrap>
+              <Tag color={sourcePreview.version.retrieval_status === "chat_ready" ? "green" : "default"}>
+                {retrievalLabels[sourcePreview.version.retrieval_status]}
+              </Tag>
+              <small>{sourcePreview.version.id}</small>
+            </Space>
+          ) : (
+            <Tag color={sourcePreview.version.status === "ready" ? "green" : "orange"}>{sourcePreview.version.id} · {sourcePreview.version.status}</Tag>
+          )}
+          <p className="secondary">{sourcePreview.source.uri}</p>
+          {canIndex(sourcePreview) && <div className="support-index-action">
+            <small>将调用向量模型，可能产生费用。刚上传的文档可先刷新状态。</small>
+            <Space>
+              <Button size="small" onClick={() => void refreshSources()} disabled={indexing} loading={refreshing}>刷新状态</Button>
+              <Button size="small" onClick={() => void indexSource(sourcePreview)} loading={indexing} disabled={refreshing}>
+                {sourcePreview.version.retrieval_status === "profile_mismatch" ? "重建向量索引" : "建立向量索引"}
+              </Button>
+            </Space>
+          </div>}
+          {sourcePreview.version.artifacts?.some((item) => item.kind === "original") && <Button loading={sourceBusy} onClick={() => void openOriginal()} aria-label="打开原始文件">打开原始文件</Button>}
+          {sourcePreview.document?.body ? <pre>{sourcePreview.document.body}</pre> : <Empty description="该版本尚无解析正文" />}
+          {originalUrl && sourcePreview.version.artifacts?.find((item) => item.kind === "original")?.media_type === "application/pdf" && <iframe title="原始文件预览" src={originalUrl} className="support-original-preview" />}
+          {originalUrl && sourcePreview.version.artifacts?.find((item) => item.kind === "original")?.media_type !== "application/pdf" && <a href={originalUrl} download={`${sourcePreview.source.title || "source"}-original`}>下载原始文件</a>}
+        </div>}
       </Drawer>
     </Layout>
   );

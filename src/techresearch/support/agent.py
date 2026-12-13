@@ -55,8 +55,8 @@ class AgentAction(BaseModel):
         return self
 
 
-def retrieval_search_options(search, document_limit: int | None) -> dict[str, Any]:
-    options: dict[str, Any] = {"scheme": "hybrid"}
+def retrieval_search_options(search, document_limit: int | None, *, scheme: str = "hybrid") -> dict[str, Any]:
+    options: dict[str, Any] = {"scheme": scheme}
     if document_limit is None:
         return options
     try:
@@ -216,9 +216,15 @@ class SupportReActEngine:
         counter=None,
         persistence=None,
         coverage_metadata=None,
+        retrieval_scheme: Literal["hybrid", "hybrid_rerank"] = "hybrid",
+        query_planning: bool = False,
     ):
         self.provider = provider
         self.retrieval = retrieval
+        if retrieval_scheme not in ("hybrid", "hybrid_rerank"):
+            raise ReActError("不支持的聊天检索方案")
+        self.retrieval_scheme = retrieval_scheme
+        self.query_planning = query_planning
         self.tools = tools
         self.owner_id = owner_id
         self.allowed_tools = set(allowed_tools or set())

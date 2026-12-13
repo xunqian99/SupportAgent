@@ -77,20 +77,35 @@ class IngestionService:
         raw: bytes,
         media_type: str,
         *,
-        idempotency_key: str,
+        idempotency_key: str | None,
         preserve_existing_title: bool = False,
     ) -> SupportIngestionJob:
         media_type = self._media_type(media_type)
         if not isinstance(uri, str) or not uri.strip() or len(uri) > 2000 or len(title.strip()) == 0:
             raise IngestionError("invalid_input", "资料地址和标题不能为空")
-        if not isinstance(idempotency_key, str) or not idempotency_key.strip() or len(idempotency_key) > 200:
+        if idempotency_key is not None and (
+            not isinstance(idempotency_key, str) or not idempotency_key.strip() or len(idempotency_key) > 200
+        ):
             raise IngestionError("invalid_input", "幂等键无效")
         if not self._supported(media_type):
             raise IngestionError("unsupported_media_type", "首版不支持此资料类型")
         if not isinstance(raw, bytes) or not raw or len(raw) > 20 * 1024 * 1024:
             raise IngestionError("file_too_large", "资料为空或超过20 MiB限制")
         raw_hash = hashlib.sha256(raw).hexdigest()
+        automatic = idempotency_key is None
+        if automatic:
+            identity = f"{uri}\0{media_type}\0{raw_hash}".encode()
+            idempotency_key = "upload:" + hashlib.sha256(identity).hexdigest()
         with self.sessions.begin() as session:
+            # A new URI or request has no row to lock yet. Take transaction-scoped
+            # locks in a fixed order before checking either unique constraint.
+            for resource in (f"ingestion:{owner_id}:{idempotency_key}", f"source:{owner_id}:{uri}"):
+                session.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(resource, 0))))
+            source = session.scalar(
+                select(SupportSource).where(
+                    SupportSource.owner_id == owner_id, SupportSource.uri == uri
+                ).with_for_update()
+            )
             existing_job = session.scalar(
                 select(SupportIngestionJob).where(
                     SupportIngestionJob.owner_id == owner_id,
@@ -99,39 +114,58 @@ class IngestionService:
             )
             if existing_job:
                 existing_version = session.get(SupportSourceVersion, existing_job.version_id)
-                if existing_version.raw_hash != raw_hash:
+                if (
+                    source is None or source.id != existing_job.source_id or existing_version is None
+                    or existing_version.raw_hash != raw_hash
+                    or (existing_version.media_type != media_type and existing_job.error_code != "media_type_conflict")
+                ):
                     raise IngestionError("idempotency_conflict", "相同幂等键对应了不同资料")
+                if existing_job.error_code == "media_type_conflict":
+                    return existing_job
+                if source.deleted_at is not None:
+                    if not automatic:
+                        raise IngestionError("idempotency_conflict", "资料已删除，重新导入请使用新的幂等键")
+                    source.deleted_at = None
+                    source.current_version_id = existing_version.id if existing_version.status == "ready" else None
                 return existing_job
-            source = session.scalar(
-                select(SupportSource).where(SupportSource.owner_id == owner_id, SupportSource.uri == uri)
-            )
             if source is None:
                 source = SupportSource(owner_id=owner_id, uri=uri, title=title.strip())
                 session.add(source)
                 session.flush()
-            else:
-                if source.deleted_at is not None:
-                    source.deleted_at = None
-                if not preserve_existing_title:
-                    source.title = title.strip()
             version_row = session.scalar(
                 select(SupportSourceVersion).where(
                     SupportSourceVersion.source_id == source.id,
                     SupportSourceVersion.raw_hash == raw_hash,
                 )
             )
+            if version_row is not None and version_row.media_type != media_type:
+                # Retain a distinct audit record for this request without
+                # reinterpreting the immutable version or publishing an outbox task.
+                conflict = SupportIngestionJob(
+                    owner_id=owner_id, source_id=source.id, version_id=version_row.id,
+                    idempotency_key=idempotency_key, status="failed", stage="failed",
+                    error_code="media_type_conflict", error_message="同一资料的相同内容已按其他格式导入",
+                )
+                session.add(conflict)
+                session.flush()
+                return conflict
+            if source.deleted_at is not None:
+                source.deleted_at = None
+                source.current_version_id = None
+            if not preserve_existing_title:
+                source.title = title.strip()
             if version_row is not None and version_row.status == "ready" and source.current_version_id is None:
                 source.current_version_id = version_row.id
             if version_row is None:
                 version_row = SupportSourceVersion(
-                    source_id=source.id, content_hash="pending", raw_hash=raw_hash,
+                    # Never put a raw digest in the normalized-content namespace.
+                    source_id=source.id, content_hash="pending:" + raw_hash[:56], raw_hash=raw_hash,
                     media_type=media_type, status="queued",
                 )
                 session.add(version_row)
                 session.flush()
                 artifact_path = self._artifact_path(owner_id, source.id, version_row.id, "original.bin")
                 self._atomic_write(artifact_path, raw)
-                version_row.content_hash = raw_hash
                 session.add(SupportArtifact(
                     version_id=version_row.id, kind="original", path=str(artifact_path),
                     media_type=media_type, byte_size=len(raw), sha256=raw_hash,
@@ -151,12 +185,11 @@ class IngestionService:
                 session.add(SupportIngestionOutbox(job_id=job.id, event_type="ingestion.requested"))
             return job
 
-    def _owned_job(self, session, owner_id: str, job_id: str) -> SupportIngestionJob:
-        job = session.scalar(
-            select(SupportIngestionJob).where(
-                SupportIngestionJob.id == job_id, SupportIngestionJob.owner_id == owner_id
-            )
+    def _owned_job(self, session, owner_id: str, job_id: str, *, lock=False) -> SupportIngestionJob:
+        query = select(SupportIngestionJob).where(
+            SupportIngestionJob.id == job_id, SupportIngestionJob.owner_id == owner_id
         )
+        job = session.scalar(query.with_for_update() if lock else query)
         if job is None:
             raise IngestionError("not_found", "导入任务不存在")
         return job
@@ -194,113 +227,143 @@ class IngestionService:
             source.deleted_at = deleted_at
             return {"id": source.id, "deleted": True, "deleted_at": deleted_at.isoformat()}
 
+    @staticmethod
+    def _finished(job: SupportIngestionJob) -> bool:
+        if job.status == "cancelled" or job.cancel_requested:
+            raise IngestionError("cancelled", "导入任务已取消")
+        if job.status == "failed":
+            raise IngestionError(job.error_code or "ingestion_failed", job.error_message or "导入失败")
+        return job.status in {"ready", "deduplicated"}
+
+    def _prepare_publication(self, version, original):
+        if original is None:
+            raise IngestionError("artifact_missing", "原始资料快照不存在")
+        try:
+            with Path(original.path).open("rb") as file:
+                raw = file.read(original.byte_size + 1)
+        except FileNotFoundError as exc:
+            raise IngestionError("artifact_missing", "原始资料快照不存在") from exc
+        if (
+            len(raw) != original.byte_size or original.sha256 != version.raw_hash
+            or hashlib.sha256(raw).hexdigest() != version.raw_hash
+        ):
+            raise IngestionError("artifact_mismatch", "原始资料与上传时的长度或摘要不符")
+
+        document = parse_pdf(raw) if version.media_type == "application/pdf" else parse_text(raw, version.media_type)
+        document = document.model_copy(update={"parser_profile": {
+            **document.parser_profile, "chunking": {
+                "context_policy": self.context_policy, "size": 512, "overlap": 64,
+                "quote_character_limit": 2000 if self.context_policy == "section_window_v1" else None,
+                "quote_character_limit_scope": "provable_native_pageless_text" if self.context_policy == "section_window_v1" else None,
+            },
+        }})
+        chunks = split_document(document, counter=self.counter, context_policy=self.context_policy)
+        rows = [
+            SupportChunk(
+                version_id=version.id, ordinal=ordinal, kind=chunk.kind,
+                text=chunk.text, embedding_text=chunk.embedding_text, start=chunk.start,
+                end=chunk.end, page=chunk.page,
+                metadata_={
+                    "token_count": chunk.token_count, "tokenizer_id": chunk.tokenizer_id,
+                    "counting_method": chunk.counting_method, "heading_path": list(chunk.heading_path),
+                    "language": chunk.language, "method": chunk.method,
+                    "table_header_method": chunk.table_header_method,
+                    "context_policy": chunk.context_policy, "source_block_ids": list(chunk.source_block_ids),
+                },
+                provenance=[item.model_dump(mode="json") for item in chunk.provenance],
+                terms=func.to_tsvector("simple", tokenize(chunk.text)),
+            )
+            for ordinal, chunk in enumerate(chunks)
+        ]
+        return document, document.model_dump_json(indent=2).encode("utf-8"), rows
+
     def run(self, job_id: str) -> SupportIngestionJob:
-        deferred_error: IngestionError | None = None
         with self.sessions.begin() as session:
-            job = session.get(SupportIngestionJob, job_id)
+            job = session.get(SupportIngestionJob, job_id, with_for_update=True)
             if job is None:
                 raise IngestionError("not_found", "导入任务不存在")
-            if job.status == "cancelled" or job.cancel_requested:
-                raise IngestionError("cancelled", "导入任务已取消")
-            version_row = session.get(SupportSourceVersion, job.version_id)
-            source = session.get(SupportSource, job.source_id)
-            if version_row is None or source is None:
+            if self._finished(job):
+                return job
+            version = session.get(SupportSourceVersion, job.version_id)
+            if version is None or version.source_id != job.source_id:
                 raise IngestionError("not_found", "资料版本不存在")
-            if version_row.status == "ready":
+            if version.status == "ready":
                 job.status, job.stage, job.updated_at = "deduplicated", "completed", now()
                 return job
-            job.status, job.stage, job.attempt, job.updated_at = "processing", "parsing", job.attempt + 1, now()
+            if job.status != "processing":
+                job.status, job.stage, job.attempt, job.updated_at = "processing", "parsing", job.attempt + 1, now()
             original = session.scalar(
                 select(SupportArtifact).where(
-                    SupportArtifact.version_id == version_row.id, SupportArtifact.kind == "original"
+                    SupportArtifact.version_id == version.id, SupportArtifact.kind == "original"
                 )
             )
-            if original is None:
-                raise IngestionError("artifact_missing", "原始资料快照不存在")
-            try:
-                raw = Path(original.path).read_bytes()
-                if version_row.media_type == "application/pdf":
-                    document = parse_pdf(raw)
-                else:
-                    document = parse_text(raw, version_row.media_type)
-                normalized_conflict = session.scalar(
-                    select(SupportSourceVersion).where(
-                        SupportSourceVersion.source_id == version_row.source_id,
-                        SupportSourceVersion.content_hash == document.content_hash,
-                        SupportSourceVersion.id != version_row.id,
-                    )
+
+        # Parsing and tokenization can take minutes. Hold no connection or lock here.
+        error = None
+        try:
+            document, parsed_bytes, rows = self._prepare_publication(version, original)
+        except (ParseError, ChunkingError, IngestionError) as exc:
+            error = IngestionError(exc.code, str(exc))
+        except (OSError, ValueError) as exc:
+            error = IngestionError("ingestion_failed", str(exc))
+
+        with self.sessions.begin() as session:
+            job = self._owned_job(session, job.owner_id, job_id, lock=True)
+            if self._finished(job):
+                return job
+            # Match the indexer's source -> version lock order. Another delivery
+            # may have published the same version while this one was parsing.
+            source = session.get(SupportSource, job.source_id, with_for_update=True)
+            version = session.get(SupportSourceVersion, job.version_id, with_for_update=True)
+            if source is None or source.owner_id != job.owner_id or version is None or version.source_id != source.id:
+                raise IngestionError("not_found", "资料版本不存在")
+            if version.status == "ready":
+                job.status, job.stage, job.updated_at = "deduplicated", "completed", now()
+                return job
+            if source.deleted_at is not None:
+                error = IngestionError("source_deleted", "资料已删除")
+            if error is None and session.scalar(
+                select(SupportSourceVersion.id).where(
+                    SupportSourceVersion.source_id == source.id,
+                    SupportSourceVersion.content_hash == document.content_hash,
+                    SupportSourceVersion.id != version.id,
                 )
-                if normalized_conflict is not None:
-                    code = "normalized_content_conflict"
-                    message = "归一化正文已属于其他原始资料版本，未覆盖已有版本"
-                    version_row.status, version_row.error_code, version_row.error_message = "failed", code, message
-                    job.status, job.stage, job.error_code, job.error_message, job.updated_at = (
-                        "failed", "failed", code, message, now()
-                    )
-                    deferred_error = IngestionError(code, message)
-                if deferred_error is None:
-                    version_row.content_hash = document.content_hash
-                    job.stage = "chunking"
-                    document = document.model_copy(update={"parser_profile": {
-                        **document.parser_profile, "chunking": {
-                            "context_policy": self.context_policy, "size": 512, "overlap": 64,
-                            "quote_character_limit": 2000 if self.context_policy == "section_window_v1" else None,
-                            "quote_character_limit_scope": "provable_native_pageless_text" if self.context_policy == "section_window_v1" else None,
-                        },
-                    }})
-                    chunks = split_document(document, counter=self.counter, context_policy=self.context_policy)
-            except ParseError as exc:
-                version_row.status, version_row.error_code, version_row.error_message = "failed", exc.code, str(exc)
-                job.status, job.stage, job.error_code, job.error_message, job.updated_at = "failed", "failed", exc.code, str(exc), now()
-                deferred_error = IngestionError(exc.code, str(exc))
-            except (ChunkingError, OSError, ValueError) as exc:
-                code = getattr(exc, "code", "ingestion_failed")
-                version_row.status, version_row.error_code, version_row.error_message = "failed", code, str(exc)
-                job.status, job.stage, job.error_code, job.error_message, job.updated_at = "failed", "failed", code, str(exc), now()
-                deferred_error = IngestionError(code, str(exc))
-            if deferred_error is not None:
-                # Leave the failure transition committed so the job can be inspected or retried.
-                session.flush()
-                session.commit()
-                raise deferred_error
-            parsed_path = self._artifact_path(job.owner_id, source.id, version_row.id, "parsed.json")
-            parsed_bytes = document.model_dump_json(indent=2).encode("utf-8")
-            self._atomic_write(parsed_path, parsed_bytes)
-            session.add(SupportArtifact(
-                version_id=version_row.id, kind="parsed", path=str(parsed_path),
-                media_type="application/json", byte_size=len(parsed_bytes),
-                sha256=hashlib.sha256(parsed_bytes).hexdigest(),
-                metadata_={"page_count": document.page_count, "status": document.status},
-            ))
-            for ordinal, chunk in enumerate(chunks):
-                session.add(SupportChunk(
-                    version_id=version_row.id, ordinal=ordinal, kind=chunk.kind,
-                    text=chunk.text, embedding_text=chunk.embedding_text, start=chunk.start,
-                    end=chunk.end, page=chunk.page,
-                    metadata_={
-                        "token_count": chunk.token_count, "tokenizer_id": chunk.tokenizer_id,
-                        "counting_method": chunk.counting_method, "heading_path": list(chunk.heading_path),
-                        "language": chunk.language, "method": chunk.method,
-                        "table_header_method": chunk.table_header_method,
-                        "context_policy": chunk.context_policy, "source_block_ids": list(chunk.source_block_ids),
-                    },
-                    provenance=[item.model_dump(mode="json") for item in chunk.provenance],
-                    terms=func.to_tsvector("simple", tokenize(chunk.text)),
+            ):
+                error = IngestionError("normalized_content_conflict", "归一化正文已属于其他原始资料版本，未覆盖已有版本")
+            if error is None:
+                try:
+                    parsed_path = self._artifact_path(job.owner_id, source.id, version.id, "parsed.json")
+                    self._atomic_write(parsed_path, parsed_bytes)
+                except (OSError, IngestionError) as exc:
+                    error = IngestionError("ingestion_failed", str(exc))
+            if error is not None:
+                version.status, version.error_code, version.error_message = "failed", error.code, str(error)
+                job.status, job.stage, job.updated_at = "failed", "failed", now()
+                job.error_code, job.error_message = error.code, str(error)
+            else:
+                session.add(SupportArtifact(
+                    version_id=version.id, kind="parsed", path=str(parsed_path),
+                    media_type="application/json", byte_size=len(parsed_bytes),
+                    sha256=hashlib.sha256(parsed_bytes).hexdigest(),
+                    metadata_={"page_count": document.page_count, "status": document.status},
                 ))
-            # Publish the lexical index with the parsed artifact.  This is a
-            # useful, honest intermediate state for installations without an
-            # embedding credential: keyword search can work while vector and
-            # rerank indexes remain pending.
-            session.flush()
-            version_row.status, version_row.parser_profile, version_row.page_count = "ready", document.parser_profile, document.page_count
-            version_row.index_status = "keyword_ready"
-            source.current_version_id = version_row.id
-            job.status, job.stage, job.updated_at = "ready", "completed", now()
+                session.add_all(rows)
+                version.content_hash = document.content_hash
+                version.parser_profile, version.page_count = document.parser_profile, document.page_count
+                version.status, version.index_status = "ready", "keyword_ready"
+                version.error_code = version.error_message = None
+                current = session.get(SupportSourceVersion, source.current_version_id) if source.current_version_id else None
+                if current is None or (version.created_at, version.id) > (current.created_at, current.id):
+                    source.current_version_id = version.id
+                job.status, job.stage, job.updated_at = "ready", "completed", now()
+        if error is not None:
+            # Commit the failure before notifying the worker.
+            raise error
         return job
 
     def cancel(self, owner_id: str, job_id: str) -> SupportIngestionJob:
         with self.sessions.begin() as session:
-            job = self._owned_job(session, owner_id, job_id)
+            job = self._owned_job(session, owner_id, job_id, lock=True)
             if job.status in {"ready", "deduplicated", "failed", "cancelled"}:
                 return job
             job.cancel_requested, job.status, job.stage, job.updated_at = True, "cancelled", "cancelled", now()
@@ -308,12 +371,22 @@ class IngestionService:
 
     def retry(self, owner_id: str, job_id: str) -> SupportIngestionJob:
         with self.sessions.begin() as session:
-            old = self._owned_job(session, owner_id, job_id)
+            old = self._owned_job(session, owner_id, job_id, lock=True)
+            if old.error_code == "media_type_conflict":
+                raise IngestionError("invalid_transition", "请按原始资料格式重新导入")
             if old.status not in {"failed", "cancelled", "partial"}:
                 raise IngestionError("invalid_transition", "只有失败或取消任务可以重试")
+            key = f"{old.id}:retry:{old.attempt + 1}"
+            existing = session.scalar(select(SupportIngestionJob).where(
+                SupportIngestionJob.owner_id == owner_id, SupportIngestionJob.idempotency_key == key,
+            ))
+            if existing is not None:
+                if existing.version_id != old.version_id or existing.source_id != old.source_id:
+                    raise IngestionError("idempotency_conflict", "重试请求与已保存的资料不一致")
+                return existing
             job = SupportIngestionJob(
                 owner_id=owner_id, source_id=old.source_id, version_id=old.version_id,
-                idempotency_key=f"{old.id}:retry:{old.attempt + 1}", status="queued", stage="queued",
+                idempotency_key=key, status="queued", stage="queued",
             )
             session.add(job)
             session.flush()
@@ -324,35 +397,38 @@ class IngestionService:
         if type(start) is not int or type(end) is not int or start < 0 or end < start:
             raise IngestionError("invalid_range", "原文范围无效")
         with self.sessions() as session:
-            source = session.scalar(
-                select(SupportSource).where(SupportSource.id == source_id, SupportSource.owner_id == owner_id)
-            )
-            artifact = session.scalar(
-                select(SupportArtifact).join(SupportSourceVersion).where(
-                    SupportArtifact.version_id == version_id, SupportArtifact.kind == "original",
-                    SupportSourceVersion.id == version_id, SupportSourceVersion.source_id == source_id,
-                )
-            )
-            if source is None or artifact is None:
-                raise IngestionError("not_found", "原始资料不存在")
-            data = Path(artifact.path).read_bytes()
-            if end > len(data):
+            artifact = self._original(session, owner_id, source_id, version_id)
+            if end > artifact.byte_size:
                 raise IngestionError("invalid_range", "原文范围超出文件大小")
-            return data[start:end]
+            path = Path(artifact.path)
+        try:
+            with path.open("rb") as file:
+                if os.fstat(file.fileno()).st_size != artifact.byte_size:
+                    raise IngestionError("artifact_mismatch", "原始资料大小与记录不符")
+                file.seek(start)
+                data = file.read(end - start)
+        except OSError as exc:
+            raise IngestionError("not_found", "原始资料文件不存在") from exc
+        if len(data) != end - start:
+            raise IngestionError("artifact_mismatch", "原始资料读取不完整")
+        if start == 0 and end == artifact.byte_size and hashlib.sha256(data).hexdigest() != artifact.sha256:
+            raise IngestionError("artifact_mismatch", "原始资料与保存记录不符")
+        return data
+
+    @staticmethod
+    def _original(session, owner_id, source_id, version_id):
+        artifact = session.scalar(
+            select(SupportArtifact).join(SupportSourceVersion).join(SupportSource).where(
+                SupportArtifact.version_id == version_id, SupportArtifact.kind == "original",
+                SupportSource.id == source_id, SupportSource.owner_id == owner_id,
+                SupportSource.deleted_at.is_(None),
+            )
+        )
+        if artifact is None:
+            raise IngestionError("not_found", "原始资料不存在")
+        return artifact
 
     def original_info(self, owner_id: str, source_id: str, version_id: str) -> tuple[int, str]:
         with self.sessions() as session:
-            artifact = session.scalar(
-                select(SupportArtifact).join(SupportSourceVersion).join(SupportSource).where(
-                    SupportArtifact.version_id == version_id,
-                    SupportArtifact.kind == "original",
-                    SupportSourceVersion.id == version_id,
-                    SupportSourceVersion.source_id == source_id,
-                    SupportSource.id == source_id,
-                    SupportSource.owner_id == owner_id,
-                    SupportSource.deleted_at.is_(None),
-                )
-            )
-            if artifact is None:
-                raise IngestionError("not_found", "原始资料不存在")
+            artifact = self._original(session, owner_id, source_id, version_id)
             return artifact.byte_size, artifact.media_type

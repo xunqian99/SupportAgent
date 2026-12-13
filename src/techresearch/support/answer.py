@@ -5,6 +5,9 @@ import json
 from collections import deque
 from copy import deepcopy
 from datetime import datetime
+from functools import partial
+from itertools import groupby
+from operator import attrgetter
 from pathlib import Path
 
 from sqlalchemy import select
@@ -63,47 +66,88 @@ class SupportEvidenceCatalog:
     def __init__(self, sessions, owner_id):
         self.sessions, self.owner_id = sessions, owner_id
 
-    def _document(self, hit):
-        citation = deepcopy(hit.get("citation", {}))
-        if self.sessions is None:
-            # Component graphs have no saved-source boundary. The worker always
-            # supplies sessions; these entries never prove production provenance.
-            return {**citation, "position_verified": False}
+    def _document_sources(self, citations):
+        """Load only the cited chunks. A single SELECT fixes ownership and version together."""
+        ids = {
+            key for citation in citations if isinstance(citation, dict)
+            if isinstance(key := citation.get("chunk_id"), str) and key and "\x00" not in key
+        }
+        if not ids:
+            return {}
         with self.sessions() as session:
-            row = session.execute(
-                select(SupportChunk, SupportSourceVersion, SupportSource)
+            rows = session.execute(
+                select(
+                    SupportChunk.id.label("chunk_id"), SupportChunk.version_id, SupportChunk.text,
+                    SupportChunk.start, SupportChunk.end, SupportChunk.page, SupportChunk.provenance,
+                    SupportSource.title, SupportSource.uri, SupportArtifact.id.label("artifact_id"),
+                    SupportArtifact.path, SupportArtifact.sha256,
+                )
+                .select_from(SupportChunk)
                 .join(SupportSourceVersion, SupportChunk.version_id == SupportSourceVersion.id)
                 .join(SupportSource, SupportSourceVersion.source_id == SupportSource.id)
-                .where(SupportChunk.id == citation.get("chunk_id"), SupportSource.owner_id == self.owner_id,
-                       SupportSource.deleted_at.is_(None))
-            ).first()
-            if row is None:
-                raise ValueError("citation_source")
-            chunk, version, source = row
-            artifact = session.scalar(select(SupportArtifact).where(
-                SupportArtifact.version_id == version.id, SupportArtifact.kind == "parsed"))
-            if artifact is None or citation.get("source_version_id") != version.id:
-                raise ValueError("citation_version")
-            if citation.get("artifact_id") not in {None, artifact.id}:
-                raise ValueError("citation_artifact")
-            start, end, quote = citation.get("start"), citation.get("end"), citation.get("quote")
-            if type(start) is not int or type(end) is not int or not isinstance(quote, str):
-                raise ValueError("citation_range")
-            if not chunk.start <= start < end <= chunk.end or citation.get("page") != chunk.page:
-                raise ValueError("citation_range")
-            if citation.get("provenance", chunk.provenance) != chunk.provenance:
-                raise ValueError("citation_provenance")
-            raw = Path(artifact.path).read_bytes()
-            if hashlib.sha256(raw).hexdigest() != artifact.sha256:
-                raise ValueError("citation_snapshot")
-            body = json.loads(raw)["body"]
-            if body[start:end] != quote or chunk.text[start-chunk.start:end-chunk.start] != quote:
-                raise ValueError("citation_quote")
-            quote = quote[:2000]
-            return {"source_version_id":version.id, "version_id":version.id, "artifact_id":artifact.id,
-                    "chunk_id":chunk.id, "quote":quote, "start":start, "end":start+len(quote),
-                    "page":chunk.page, "provenance":deepcopy(chunk.provenance),
-                    "title":source.title, "uri":source.uri, "position_verified":True}
+                .join(SupportArtifact, SupportArtifact.version_id == SupportSourceVersion.id)
+                .where(
+                    SupportChunk.id.in_(ids), SupportSource.owner_id == self.owner_id,
+                    SupportSource.deleted_at.is_(None), SupportArtifact.kind == "parsed",
+                )
+                .order_by(SupportArtifact.id)
+            ).all()
+
+        # Release the connection before file I/O. Keep only the relevant spans of each file.
+        sources = {}
+        for _, group in groupby(rows, attrgetter("artifact_id")):
+            chunks = list(group)
+            artifact = chunks[0]
+            try:
+                raw = Path(artifact.path).read_bytes()
+                if hashlib.sha256(raw).hexdigest() != artifact.sha256:
+                    continue
+                body = json.loads(raw)["body"]
+                if not isinstance(body, str):
+                    continue
+            except (OSError, ValueError, TypeError, KeyError):
+                # Each affected occurrence will be rejected and audited individually.
+                continue
+            for chunk in chunks:
+                sources[chunk.chunk_id] = (chunk, body[chunk.start:chunk.end])
+        return sources
+
+    def _document_validator(self, citations):
+        # Component validators can override the single-hit hook. Never carry a lookup
+        # over to another build or to the independent check after generation.
+        if self.sessions is None:
+            return self._document
+        return partial(self._document, sources=self._document_sources(citations))
+
+    def _document(self, hit, *, sources=None):
+        citation = hit.get("citation", {})
+        if self.sessions is None:
+            return {**deepcopy(citation), "position_verified": False}
+        if sources is None:
+            sources = self._document_sources([citation])
+        chunk, original = sources[citation["chunk_id"]]
+        if citation.get("source_version_id") != chunk.version_id:
+            raise ValueError("citation_version")
+        if citation.get("artifact_id") not in {None, chunk.artifact_id}:
+            raise ValueError("citation_artifact")
+        start, end, quote = citation.get("start"), citation.get("end"), citation.get("quote")
+        if type(start) is not int or type(end) is not int or not isinstance(quote, str):
+            raise ValueError("citation_range")
+        if not chunk.start <= start < end <= chunk.end or citation.get("page") != chunk.page:
+            raise ValueError("citation_range")
+        if citation.get("provenance", chunk.provenance) != chunk.provenance:
+            raise ValueError("citation_provenance")
+        span = slice(start - chunk.start, end - chunk.start)
+        if original[span] != quote or chunk.text[span] != quote:
+            raise ValueError("citation_quote")
+        quote = quote[:2000]
+        return {
+            "source_version_id": chunk.version_id, "version_id": chunk.version_id,
+            "artifact_id": chunk.artifact_id, "chunk_id": chunk.chunk_id, "quote": quote,
+            "start": start, "end": start + len(quote), "page": chunk.page,
+            "provenance": deepcopy(chunk.provenance), "title": chunk.title, "uri": chunk.uri,
+            "position_verified": True,
+        }
 
     def _runtime(self, observation, context):
         environment = observation.get("environment_id")
@@ -138,6 +182,11 @@ class SupportEvidenceCatalog:
         return identity
 
     def build_with_audit(self, observations, context):
+        verify = self._document_validator(
+            hit.get("citation") for observation in observations
+            if observation.get("observation_id") and observation.get("kind") == "retrieval"
+            for hit in observation.get("hits", []) if isinstance(hit, dict)
+        )
         gaps, placement, batches = [], [], []
         documents, runtimes = {}, []
         rejected_documents, ignored_documents, missing_observations = [], [], []
@@ -162,7 +211,7 @@ class SupportEvidenceCatalog:
                         continue
                     candidate_count += 1
                     try:
-                        citation = self._document(hit)
+                        citation = verify(hit)
                         identity = self._document_identity(citation)
                     except (ValueError, KeyError, OSError, TypeError):
                         gaps.append("部分文档证据无法核验或超出目录上限")
@@ -252,11 +301,14 @@ class SupportEvidenceCatalog:
         return entries, list(dict.fromkeys(gaps)), audit
 
     def revalidate(self, entries, context):
+        verify = self._document_validator(
+            entry.get("citation") for entry in entries if entry.get("kind") == "document"
+        )
         valid, gaps = [], []
         for entry in entries:
             try:
                 if entry["kind"] == "document":
-                    refreshed = {**entry, "citation":self._document({"citation":entry["citation"]})}
+                    refreshed = {**entry, "citation": verify({"citation": entry["citation"]})}
                 else:
                     refreshed = {**entry, **self._runtime(entry, context)}
                 valid.append(refreshed)

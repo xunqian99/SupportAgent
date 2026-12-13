@@ -313,6 +313,7 @@ class SupportRunRuntime:
         """Run the injected engine and commit its public events and terminal result."""
 
         from .calls import SupportCallBudget
+        from .run_metrics import AttemptMetrics, active_metrics
 
         calls = SupportCallBudget(self)
 
@@ -327,6 +328,8 @@ class SupportRunRuntime:
             )
 
         publishing = False
+        metrics = AttemptMetrics(engine, claim.attempt)
+        token = active_metrics.set(metrics)
         try:
             context, revision = self.load_confirmed_context(claim.owner_id, claim.run_id)
             self.catalog.validate(claim.owner_id, context)
@@ -348,7 +351,7 @@ class SupportRunRuntime:
                 heartbeat.check()
                 usage = await await_lease_call(claim, calls.snapshot, claim)
                 result.tool_calls = usage["tool_calls"]
-                payload = {"steps": result.steps, "tool_calls": result.tool_calls}
+                payload = {"steps": result.steps, "tool_calls": result.tool_calls, "metrics": metrics.summary()}
                 if result.answer is not None:
                     payload["answer"] = result.answer
                 if result.question is not None:
@@ -375,7 +378,7 @@ class SupportRunRuntime:
         except Exception as exc:
             if publishing:
                 raise  # A rolled-back terminal publish stays uncommitted.
-            failure = {"error": type(exc).__name__, "message": str(exc)[:500]}
+            failure = {"error": type(exc).__name__, "message": str(exc)[:500], "metrics": metrics.summary()}
             error_code = getattr(exc, "code", None)
             if isinstance(error_code, str):
                 failure["code"] = error_code[:100]
@@ -397,6 +400,8 @@ class SupportRunRuntime:
                     raise exc from None
                 raise
             raise
+        finally:
+            active_metrics.reset(token)
 
     def enforce_time_budget(self, claim: SupportClaim, *, timeout_ms: int | None = None) -> None:
         """Check the accepted limits; commit an exhausted result before signalling stop."""

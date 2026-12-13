@@ -15,6 +15,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import defer, load_only
 
 from .acquisition import AcquisitionError, WebTools
 from .config import Settings, settings
@@ -312,9 +313,10 @@ def create_app(config: Settings | None = None, sessions=None):
             raw, kind = await WebTools(config).fetch(body.uri)
         else:
             raw, kind = body.text.encode(), body.media_type
-        job = support_library.create_job(
+        job = await asyncio.to_thread(
+            support_library.create_job,
             user, body.uri, body.title, raw, kind,
-            idempotency_key=idempotency_key or hashlib.sha256(raw).hexdigest(),
+            idempotency_key=idempotency_key,
         )
         return {"job_id": job.id, "source_id": job.source_id, "version_id": job.version_id, "status": job.status}
 
@@ -328,27 +330,55 @@ def create_app(config: Settings | None = None, sessions=None):
         name = (file.filename or "document").replace("\\", "/").split("/")[-1].strip() or "document"
         kind = upload_media_types.get(Path(name).suffix.lower()) or file.content_type or "application/octet-stream"
         uri = ("local:" + quote(name, safe=""))[:2000]
-        job = support_library.create_job(
+        job = await asyncio.to_thread(
+            support_library.create_job,
             user,
             uri,
             name[:300],
             raw,
             kind,
-            idempotency_key=idempotency_key or hashlib.sha256(raw).hexdigest(),
+            idempotency_key=idempotency_key,
         )
         return {"job_id": job.id, "source_id": job.source_id, "version_id": job.version_id, "status": job.status}
+
+    def retrieval_status(version):
+        if version is None or version.status != "ready":
+            return "failed" if version is not None and version.status == "failed" else "pending"
+        if version.index_status not in {"keyword_ready", "ready"}:
+            return "pending"
+        if not config.dashscope_api_key:
+            return "model_unconfigured"
+        if version.index_status == "keyword_ready":
+            return "keyword_only"
+        return "chat_ready" if version.embedding_profile == support_retrieval.profile else "profile_mismatch"
 
     @app.get("/api/v2/sources")
     def support_sources(user: auth):
         with sessions() as session:
-            rows = session.scalars(
-                select(SupportSource)
+            # Before the first successful publication show the latest import state.
+            latest = (
+                select(SupportSourceVersion.id)
+                .where(SupportSourceVersion.source_id == SupportSource.id)
+                .order_by(SupportSourceVersion.created_at.desc(), SupportSourceVersion.id.desc())
+                .correlate(SupportSource).limit(1).scalar_subquery()
+            )
+            rows = session.execute(
+                select(SupportSource, SupportSourceVersion)
+                .options(load_only(
+                    SupportSourceVersion.status, SupportSourceVersion.index_status,
+                    SupportSourceVersion.embedding_profile, raiseload=True,
+                ))
+                .outerjoin(SupportSourceVersion, (
+                    (SupportSourceVersion.id == func.coalesce(SupportSource.current_version_id, latest))
+                    & (SupportSourceVersion.source_id == SupportSource.id)
+                ))
                 .where(SupportSource.owner_id == user, SupportSource.deleted_at.is_(None))
                 .order_by(SupportSource.id)
             ).all()
             return [
-                {"id": row.id, "uri": row.uri, "title": row.title, "current_version_id": row.current_version_id}
-                for row in rows
+                {"id": row.id, "uri": row.uri, "title": row.title, "current_version_id": row.current_version_id,
+                 "retrieval_status": retrieval_status(version)}
+                for row, version in rows
             ]
 
     @app.delete("/api/v2/sources/{source_id}")
@@ -370,8 +400,16 @@ def create_app(config: Settings | None = None, sessions=None):
             versions = session.scalars(
                 select(SupportSourceVersion)
                 .where(SupportSourceVersion.source_id == source.id)
-                .order_by(SupportSourceVersion.created_at.desc())
+                .order_by(SupportSourceVersion.created_at.desc(), SupportSourceVersion.id.desc())
             ).all()
+            artifacts = {version.id: [] for version in versions}
+            if artifacts:
+                for artifact in session.scalars(
+                    select(SupportArtifact)
+                    .where(SupportArtifact.version_id.in_(list(artifacts)))
+                    .order_by(SupportArtifact.version_id, SupportArtifact.kind)
+                ):
+                    artifacts[artifact.version_id].append(artifact_metadata(artifact))
             return [
                 {
                     "id": version.id,
@@ -383,19 +421,13 @@ def create_app(config: Settings | None = None, sessions=None):
                     "parser_profile": version.parser_profile,
                     "page_count": version.page_count,
                     "index_status": version.index_status,
+                    "retrieval_status": retrieval_status(version),
                     "embedding_profile": version.embedding_profile,
                     "indexed_chunk_count": version.indexed_chunk_count,
                     "error_code": version.error_code,
                     "created_at": version.created_at.isoformat(),
                     "is_current": version.id == source.current_version_id,
-                    "artifacts": [
-                        artifact_metadata(artifact)
-                        for artifact in session.scalars(
-                            select(SupportArtifact)
-                            .where(SupportArtifact.version_id == version.id)
-                            .order_by(SupportArtifact.kind)
-                        ).all()
-                    ],
+                    "artifacts": artifacts[version.id],
                 }
                 for version in versions
             ]
@@ -432,11 +464,14 @@ def create_app(config: Settings | None = None, sessions=None):
             root = support_library.data_root.resolve()
             if not path.is_relative_to(root):
                 raise HTTPException(500, "解析资料路径无效")
-            try:
-                content = path.read_bytes()
-            except OSError as exc:
-                raise HTTPException(404, "解析资料文件不存在") from exc
             metadata = artifact_metadata(row)
+        try:
+            with path.open("rb") as file:
+                content = file.read(row.byte_size + 1)
+        except OSError as exc:
+            raise HTTPException(404, "解析资料文件不存在") from exc
+        if len(content) != row.byte_size or hashlib.sha256(content).hexdigest() != row.sha256:
+            raise IngestionError("artifact_mismatch", "资料快照与保存记录不符，无法预览")
         if row.media_type == "application/json":
             try:
                 document = json.loads(content.decode("utf-8"))
@@ -452,8 +487,9 @@ def create_app(config: Settings | None = None, sessions=None):
     @app.get("/api/v2/chunks/{chunk_id}")
     def support_chunk(chunk_id: str, user: auth):
         with sessions() as session:
-            row = session.scalar(
-                select(SupportChunk)
+            result = session.execute(
+                select(SupportChunk, SupportSourceVersion, SupportSource)
+                .options(defer(SupportChunk.embedding, raiseload=True), defer(SupportChunk.terms, raiseload=True))
                 .join(SupportSourceVersion, SupportSourceVersion.id == SupportChunk.version_id)
                 .join(SupportSource, SupportSource.id == SupportSourceVersion.source_id)
                 .where(
@@ -461,13 +497,10 @@ def create_app(config: Settings | None = None, sessions=None):
                     SupportSource.owner_id == user,
                     SupportSource.deleted_at.is_(None),
                 )
-            )
-            if row is None:
+            ).one_or_none()
+            if result is None:
                 raise HTTPException(404, "分块不存在")
-            version = session.get(SupportSourceVersion, row.version_id)
-            source = session.get(SupportSource, version.source_id) if version else None
-            if version is None or source is None:
-                raise HTTPException(404, "资料版本不存在")
+            row, version, source = result
             return {
                 "chunk": {
                     "id": row.id,
@@ -525,7 +558,7 @@ def create_app(config: Settings | None = None, sessions=None):
                 item["title"],
                 raw,
                 item["media_type"],
-                idempotency_key=f"sample-pack:v1:{item['id']}",
+                idempotency_key=None,
             )
             jobs.append(
                 {
@@ -608,12 +641,16 @@ def create_app(config: Settings | None = None, sessions=None):
         once: bool = False,
     ):
         cursor = max(after_seq, last_event_id)
-        support_events.events_after(user, run_id, cursor)
+        # Check ownership and the cursor before committing HTTP 200. Reuse the
+        # first page, and keep blocking database reads off the event loop.
+        first_page = await asyncio.to_thread(support_events.event_page, user, run_id, cursor)
 
         async def stream():
             nonlocal cursor
-            for _ in range(1200):
-                page = support_events.event_page(user, run_id, cursor)
+            for poll in range(1200):
+                page = first_page if poll == 0 else await asyncio.to_thread(
+                    support_events.event_page, user, run_id, cursor,
+                )
                 rows = page.events
                 for row in rows:
                     cursor = row["seq"]
@@ -718,7 +755,7 @@ def create_app(config: Settings | None = None, sessions=None):
         return Response(content, status_code=status, media_type=media_type, headers=headers)
 
     @app.post("/api/v2/sources/{source_id}/index")
-    async def support_index_source(source_id: str, user: auth):
+    async def support_index_source(source_id: str, user: auth, expected_version_id: str | None = None):
         if not config.dashscope_api_key:
             raise HTTPException(503, "向量索引服务暂不可用，请稍后重试。")
         with sessions() as session:
@@ -732,6 +769,8 @@ def create_app(config: Settings | None = None, sessions=None):
             if source is None or source.current_version_id is None:
                 raise HTTPException(404, "资料不存在或尚未解析")
             version_id = source.current_version_id
+            if expected_version_id is not None and expected_version_id != version_id:
+                raise HTTPException(409, "资料版本已更新，请刷新后再建索引")
         return await support_retrieval.index_version(user, version_id, Bailian(config))
 
     @app.post("/api/v2/search")

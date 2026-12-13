@@ -117,6 +117,41 @@ def test_failed_report_preserves_failure_reason(session_factory, users):
     assert "缺少 DASHSCOPE_API_KEY" in report["html"]
 
 
+@pytest.mark.parametrize("status, final", [
+    ("cancelled", {}),
+    ("failed", {}),
+    ("timed_out", {}),
+    ("awaiting_input", {}),
+    ("partial", {}),
+    ("completed", {"citations": []}),
+    ("completed", {"citations": None}),
+    ("partial", {"citations": [{"id": "D2", "quote": "最终引用原文"}]}),
+])
+def test_report_separates_retrieval_activity_from_answer_citations(session_factory, users, status, final):
+    owner, _ = users
+    store = SupportEventStore(session_factory)
+    run_id = store.append_user_message(owner, "引用报告", "排查超时", "report-candidates")["run_id"]
+    claim = SupportRunRuntime(session_factory).claim(owner, run_id)
+    lease = {"expected_attempt": claim.attempt, "lease_token": claim.lease_token}
+    store.append_event(owner, run_id, "retrieval.completed", {
+        "query": "worker timeout", "count": 1, "citations": [{"quote": "未经采用的候选原文"}],
+    }, **lease)
+    if status in {"awaiting_input", "partial", "completed"}:
+        content = "请补充版本" if status == "awaiting_input" else "保存的回答"
+        store.finish_run(owner, run_id, status, content, final, **lease)
+    else:
+        store.append_event(owner, run_id, f"run.{status}", {}, **lease)
+
+    report = SupportReportService(session_factory).create(owner, run_id)
+
+    assert report["data"]["observations"] == [{"type": "retrieval", "query": "worker timeout", "count": 1}]
+    assert report["data"]["citations"] == (final.get("citations") or [])
+    for body in (report["markdown"], report["html"]):
+        assert "worker timeout" in body
+        assert "未经采用的候选原文" not in body
+        assert ("最终引用原文" if final.get("citations") else "无已保存引用。") in body
+
+
 def test_v2_report_endpoint_downloads_markdown_and_html_and_checks_owner(session_factory, tmp_path):
     from techresearch.api import create_app
 

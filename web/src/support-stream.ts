@@ -152,6 +152,26 @@ export class SupportRunStream {
     });
   }
 
+  private async openStream(url: string, headers: Record<string, string>, controller: AbortController) {
+    const { signal } = controller;
+    // A transport may ignore cancellation or deliver its response after a retry.
+    const aborted = new Promise<never>((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+    if (this.heartbeatTimeoutMs > 0) {
+      this.heartbeatTimer = setTimeout(() => controller.abort(), this.heartbeatTimeoutMs);
+    }
+    try {
+      const request = this.fetcher(url, { headers, signal }).then((response) => {
+        if (signal.aborted) void response.body?.cancel().catch(() => undefined);
+        return response;
+      });
+      return await Promise.race([request, aborted]);
+    } finally {
+      this.clearHeartbeat();
+    }
+  }
+
   async start() {
     if (this.started || this.stopped) return;
     this.started = true;
@@ -168,9 +188,9 @@ export class SupportRunStream {
           "Last-Event-ID": String(this.cursor),
         };
         if (this.token) headers.Authorization = `Bearer ${this.token}`;
-        const response = await this.fetcher(
+        const response = await this.openStream(
           `${this.basePath}/runs/${encodeURIComponent(this.runId)}/events?${query}`,
-          { headers, signal: this.controller.signal },
+          headers, this.controller,
         );
         if (this.stopped) {
           void response.body?.cancel().catch(() => undefined);

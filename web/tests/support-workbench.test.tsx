@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import { App as AntApp, ConfigProvider } from "antd";
 import SupportWorkbench from "../src/support-workbench";
+import SupportApp from "../src/support-app";
 
 function renderApp() {
   return render(
@@ -288,7 +289,7 @@ describe("SupportAgent v2 工作台", () => {
     });
     vi.stubGlobal("fetch", fetcher);
 
-    renderApp();
+    render(<SupportApp />);
     expect(screen.getByRole("heading", { name: "登录工作区" })).toBeVisible();
     fireEvent.change(screen.getByLabelText("用户名"), { target: { value: "demo" } });
     fireEvent.change(screen.getByLabelText("密码"), { target: { value: "password-password" } });
@@ -395,6 +396,49 @@ describe("SupportAgent v2 工作台", () => {
     expect(screen.getByText("**检查队列**")).toBeVisible();
   });
 
+  it("运行引用在抽屉与导出对话中展示同一份采样信息", async () => {
+    const conversation = { id: "c-runtime", title: "运行引用" };
+    const citation = {
+      kind: "runtime", id: "O1", observation_id: "obs-1", environment_id: "demo-env",
+      observed_at: "2026-12-12T12:00:00Z", tool_name: "get_queue_status",
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/conversations")) return Response.json([conversation]);
+      if (url.endsWith("/sources")) return Response.json([]);
+      if (url.endsWith("/snapshot")) return Response.json({
+        conversation, runs: [{ id: "run", status: "completed" }],
+        messages: [{ id: "a", run_id: "run", role: "assistant", content: "见采样[O1]与文档[D1]。",
+          citations: [citation, { id: "D1", quote: "文档原文" }] }],
+      });
+      throw new Error("unexpected " + url);
+    }));
+    const create = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:local-md");
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    try {
+      renderApp();
+      await screen.findByText("见采样[O1]与文档[D1]。", {}, { timeout: 5000 });
+      fireEvent.click(screen.getByRole("button", { name: "导出对话" }));
+      const blob = create.mock.calls[0][0] as Blob;
+      const reader = new FileReader();
+      const markdown = await new Promise<string>((resolve, reject) => {
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(blob);
+      });
+      fireEvent.click(screen.getByRole("button", { name: "查看引用" }));
+      const drawer = await screen.findByRole("dialog");
+      expect(markdown).not.toContain("undefined");
+      for (const value of ["get_queue_status", "demo-env", citation.observed_at, "obs-1", "文档原文"]) {
+        expect(drawer).toHaveTextContent(value);
+        expect(markdown).toContain(value);
+      }
+    } finally {
+      click.mockRestore();
+      create.mockRestore();
+    }
+  });
+
   it("上传本地文档，等待解析完成后刷新文档库", async () => {
     const filename = "队列运行手册.md";
     const content = "# 队列运行手册\n\n先检查任务路由配置。";
@@ -414,7 +458,7 @@ describe("SupportAgent v2 工作台", () => {
         return Response.json({ job_id: "upload-job", status: "ready" });
       }
       if (url.endsWith("/api/v2/sources")) {
-        return Response.json(ready ? [{ id: "upload-source", uri, title: filename, current_version_id: "upload-version" }] : []);
+        return Response.json(ready ? [{ id: "upload-source", uri, title: filename, current_version_id: "upload-version", retrieval_status: "keyword_only" }] : []);
       }
       throw new Error(`unexpected ${url}`);
     });
@@ -431,7 +475,7 @@ describe("SupportAgent v2 工作台", () => {
     Object.defineProperty(document, "arrayBuffer", { value: async () => new TextEncoder().encode(content).buffer });
     fireEvent.change(input, { target: { files: [document] } });
 
-    expect(await screen.findByText(`已导入 ${filename}`, { exact: true })).toHaveAttribute("role", "status");
+    expect(await screen.findByText(`已导入 ${filename}，仅可关键词检索`)).toHaveAttribute("role", "status");
     expect(screen.getByRole("button", { name: filename })).toBeVisible();
   });
 
@@ -493,6 +537,92 @@ describe("SupportAgent v2 工作台", () => {
 
     expect(await screen.findByText("worker timeout depends on socket_timeout.")).toBeVisible();
     expect(screen.getByText("v1 · ready")).toBeVisible();
+  });
+
+  it("区分资料检索状态，刷新仅查询列表，不调用模型", async () => {
+    let refreshed = false;
+    const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/conversations")) return Response.json([]);
+      if (url.endsWith("/sources")) {
+        const values = refreshed ? ["chat_ready"] : ["pending", "failed", "model_unconfigured", "keyword_only", "profile_mismatch"];
+        return Response.json(values.map((retrieval_status, id) => ({
+          id: String(id), title: "手册" + id, uri: "self://" + id, retrieval_status,
+        })));
+      }
+      throw new Error(`unexpected ${init?.method} ${url}`);
+    });
+    vi.stubGlobal("fetch", fetcher);
+    renderApp();
+    const library = within(screen.getByRole("region", { name: "文档库" }));
+    await library.findByText("手册0");
+    for (const text of ["解析中", "解析失败", "模型未配置", "仅可关键词检索", "需重建向量索引"]) {
+      expect(library.getByText(text, { exact: false })).toBeVisible();
+    }
+    refreshed = true;
+    fireEvent.click(library.getByRole("button", { name: "刷新文档状态" }));
+    expect(await library.findByText("可用于聊天检索")).toBeVisible();
+    expect(fetcher.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
+  });
+
+  it.each(["profile_mismatch", "keyword_only"])("当前版本 %s 仅在用户点击后触发建索引并刷新", async (initial) => {
+    let status = initial;
+    const indexCalls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/conversations")) return Response.json([]);
+      if (url.endsWith("/sources")) return Response.json([{
+        id: "s1", title: "手册", current_version_id: "v1", retrieval_status: status,
+      }]);
+      if (url.endsWith("/sources/s1/versions")) return Response.json([{
+        id: "v1", status: "ready", is_current: true, retrieval_status: status,
+      }]);
+      if (url.includes("/sources/s1/index") && init?.method === "POST") {
+        indexCalls.push(url);
+        status = "chat_ready";
+        return Response.json({ version_id: "v1", status: "ready" });
+      }
+      throw new Error("unexpected " + url);
+    }));
+    renderApp();
+    fireEvent.click(await screen.findByRole("button", { name: "手册" }));
+    const drawer = within(await screen.findByRole("dialog"));
+    expect(drawer.getByText(/调用.*模型.*费用/)).toBeVisible();
+    expect(indexCalls).toEqual([]);
+    fireEvent.click(drawer.getByRole("button", { name: /建.*向量索引/ }));
+    expect(await drawer.findByText("可用于聊天检索")).toBeVisible();
+    expect(screen.getAllByText("可用于聊天检索")).toHaveLength(2);
+    expect(drawer.queryByRole("button", { name: /建.*向量索引/ })).toBeNull();
+    expect(indexCalls).toEqual(["/api/v2/sources/s1/index?expected_version_id=v1"]);
+  });
+
+  it("索引请求遇到版本变更时只刷新状态，不自动对另一份资料调用模型", async () => {
+    let version = "v1";
+    const indexCalls: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/conversations")) return Response.json([]);
+      if (url.endsWith("/sources")) return Response.json([{
+        id: "s1", title: "手册", current_version_id: version,
+        retrieval_status: version === "v1" ? "keyword_only" : "chat_ready",
+      }]);
+      if (url.endsWith("/sources/s1/versions")) return Response.json([{
+        id: "v1", status: "ready", is_current: true, retrieval_status: "keyword_only",
+      }]);
+      if (url.includes("/sources/s1/index") && init?.method === "POST") {
+        indexCalls.push(url);
+        version = "v2";
+        return Response.json({ detail: "当前版本已变更" }, { status: 409 });
+      }
+      throw new Error("unexpected " + url);
+    }));
+    renderApp();
+    fireEvent.click(await screen.findByRole("button", { name: "手册" }));
+    const drawer = within(await screen.findByRole("dialog"));
+    fireEvent.click(drawer.getByRole("button", { name: /建.*向量索引/ }));
+    expect(await screen.findByText("可用于聊天检索")).toBeVisible();
+    expect(await screen.findByText(/版本.*变更/)).toBeVisible();
+    expect(indexCalls).toEqual(["/api/v2/sources/s1/index?expected_version_id=v1"]);
   });
 
   it("对 PDF 资料按认证请求原始文件并显示预览", async () => {

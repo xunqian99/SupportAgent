@@ -38,12 +38,26 @@ export type Message = {
 
 export type RunError = { type?: string; message?: string; code?: string };
 
+type AttemptMetrics = {
+  attempt: number;
+  elapsed_ms: number;
+  model_calls: number;
+  reported_tokens: number;
+  unknown_usage_calls: number;
+  cache_hits: number;
+  cache_misses: number;
+  cache_errors: number;
+  cache_disabled: number;
+  strategies: { direct: number; rewrite: number; split: number };
+};
+
 export type Run = {
   id: string;
   conversation_id?: string;
   status: string;
   attempt?: number;
   tool_calls?: number;
+  metrics?: AttemptMetrics;
   parent_run_id?: string | null;
   last_seq?: number;
   error?: RunError;
@@ -89,6 +103,21 @@ function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+export function currentMetrics(run: Run, value: unknown = run.metrics): AttemptMetrics | undefined {
+  if (!TERMINAL_RUNS.has(run.status) || !record(value) || !record(value.strategies)
+      || !positiveInteger(value.attempt) || value.attempt !== run.attempt) return;
+  const { attempt, elapsed_ms, model_calls, reported_tokens, unknown_usage_calls,
+    cache_hits, cache_misses, cache_errors, cache_disabled } = value;
+  const { direct, rewrite, split } = value.strategies;
+  const count = (n: unknown): n is number => typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+  if (!count(elapsed_ms) || !count(model_calls) || !count(reported_tokens)
+      || !count(unknown_usage_calls) || unknown_usage_calls > model_calls
+      || !count(cache_hits) || !count(cache_misses) || !count(cache_errors) || !count(cache_disabled)
+      || !count(direct) || !count(rewrite) || !count(split)) return;
+  return { attempt, elapsed_ms, model_calls, reported_tokens, unknown_usage_calls,
+    cache_hits, cache_misses, cache_errors, cache_disabled, strategies: { direct, rewrite, split } };
+}
+
 function replaceMessage(messages: Message[], message: Message): Message[] {
   return messages.some((item) => item.id === message.id)
     ? messages.map((item) => item.id === message.id ? message : item)
@@ -130,6 +159,7 @@ export function projectSupportEvent(snapshot: Snapshot, event: SupportRunEvent):
 
   let messages = snapshot.messages;
   const nextRun: Run = { ...run, last_seq: event.seq };
+  delete nextRun.metrics;
   let error: string | undefined;
 
   if (event.type === "message.superseded") {
@@ -185,6 +215,8 @@ export function projectSupportEvent(snapshot: Snapshot, event: SupportRunEvent):
   const terminalStatus = TERMINAL_STATUS[event.type];
   if (terminalStatus) {
     nextRun.status = terminalStatus;
+    const metrics = currentMetrics(nextRun, payload.metrics);
+    if (metrics) nextRun.metrics = metrics;
     if (terminalStatus === "failed" || terminalStatus === "timed_out") {
       const timedOut = terminalStatus === "timed_out";
       nextRun.error = {

@@ -134,6 +134,8 @@ def support_run(run_id: str):
             SupportRetrievalService.from_config(sessions, current),
             tools,
             owner_id=owner_id,
+            retrieval_scheme=current.support_retrieval_scheme,
+            query_planning=current.support_query_planning,
             allowed_tools=tools.allowed_tools,
             persistence=SupportGraphPersistence(sessions, claim),
         )
