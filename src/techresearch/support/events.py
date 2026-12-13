@@ -680,8 +680,11 @@ class SupportEventStore:
     def events_after(self, owner_id: str, run_id: str, after_seq: int = 0) -> list[dict]:
         return self.event_page(owner_id, run_id, after_seq).events
 
-    def event_page(self, owner_id: str, run_id: str, after_seq: int = 0) -> SupportEventPage:
-        """Read the tail and its close condition while writers cannot change the run."""
+    def event_page(
+        self, owner_id: str, run_id: str, after_seq: int = 0, *,
+        limit: int | None = None, through_seq: int | None = None,
+    ) -> SupportEventPage:
+        """Bound the SQL read without changing the committed end cursor."""
         if after_seq < 0:
             raise EventConflict("事件游标无效")
         with self.sessions.begin() as session:
@@ -695,14 +698,14 @@ class SupportEventStore:
                 raise EventConflict("运行不存在")
             if after_seq > run.next_seq:
                 raise EventConflict("事件游标超过已提交末尾")
-            events = [
-                self._event(event)
-                for event in session.scalars(
-                    select(SupportRunEvent)
-                    .where(SupportRunEvent.run_id == run_id, SupportRunEvent.seq > after_seq)
-                    .order_by(SupportRunEvent.seq)
-                )
-            ]
+            statement = (
+                select(SupportRunEvent)
+                .where(SupportRunEvent.run_id == run_id, SupportRunEvent.seq > after_seq)
+                .order_by(SupportRunEvent.seq)
+            )
+            if through_seq is not None:
+                statement = statement.where(SupportRunEvent.seq <= through_seq)
+            events = [self._event(event) for event in session.scalars(statement.limit(limit))]
             return SupportEventPage(events=events, status=run.status, last_seq=run.next_seq)
 
     def snapshot(self, owner_id: str, conversation_id: str) -> dict:

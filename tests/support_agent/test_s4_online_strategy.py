@@ -4,13 +4,57 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
+from langgraph.checkpoint.memory import InMemorySaver
 
 from techresearch.support.errors import CallStorageUnavailable
 from techresearch.support.events import SupportEventStore
+from techresearch.support.graph import build_support_graph
 from techresearch.support.run_metrics import AttemptMetrics, active_metrics
 from techresearch.support.runtime import SupportRunRuntime
 
 from .test_s4_document_retrieval_plan import FINISH, Retrieval, batch, engine, retrieve
+
+TOPICS = ["task_routes 如何配置", "result_expires 默认多久", "worker_concurrency 如何设置"]
+THREE = "？".join(TOPICS) + "？"
+
+
+@pytest.mark.parametrize(("first_hits", "explicit", "limits"), [
+    (8, None, [5, 5, 6]),
+    (2, None, [5, 7, 7]),
+    (8, 4, [4, 6, 6]),
+])
+async def test_split_shares_remaining_evidence_slots(support_sizing_counter, first_hits, explicit, limits):
+    hits = {topic: batch(str(i), first_hits if not i else 8) for i, topic in enumerate(TOPICS)}
+    retrieval = Retrieval(hits)
+    events = []
+    product = engine([retrieve(THREE, document_limit=explicit), retrieve(THREE), retrieve(THREE), FINISH],
+                     retrieval, support_sizing_counter, events, query_planning=True)
+    result = await product.run(THREE)
+    assert result.status == "completed" and not result.gaps
+    assert result.tool_calls == 3
+    assert [options.get("limit", 8) for _, _, options in retrieval.calls] == limits
+    assert [item.get("document_limit", 8) for kind, item in events
+            if kind == "decision" and item["kind"] == "retrieve"] == limits
+    assert len(product.provider.compose[0]["evidence_catalog"]) == 16
+
+
+async def test_split_preserves_saved_limit_and_reuses_duplicate_slots_on_resume(support_sizing_counter):
+    hits = {topic: batch(str(i), 8) for i, topic in enumerate(TOPICS)}
+    hits[TOPICS[1]][:2] = hits[TOPICS[0]][:2]
+    retrieval = Retrieval(hits)
+    saver = InMemorySaver()
+    config = {"configurable": {"thread_id": "split"}, "recursion_limit": 150}
+    first = engine([retrieve(THREE)], retrieval, support_sizing_counter, query_planning=True)
+    graph = build_support_graph(first, checkpointer=saver)
+    await graph.ainvoke({"question": THREE}, config, interrupt_before=["execute"], durability="sync")
+    assert (await graph.aget_state(config)).values["action"]["document_limit"] == 5
+    second = engine([retrieve(THREE), retrieve(THREE), FINISH], retrieval,
+                    support_sizing_counter, query_planning=False)
+    resumed = build_support_graph(second, checkpointer=saver)
+    result = await resumed.ainvoke(None, config, durability="sync")
+    assert result["result"]["status"] == "completed"
+    assert [options.get("limit", 8) for _, _, options in retrieval.calls] == [5, 5, 8]
+    assert len(second.provider.compose[0]["evidence_catalog"]) == 16
 
 
 async def test_two_independent_topics_use_separate_budgeted_actions(support_sizing_counter):

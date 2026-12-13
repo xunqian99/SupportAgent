@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { App as AntApp, ConfigProvider } from "antd";
 import type { SupportRunEvent } from "../src/support-stream";
 import type { Snapshot } from "../src/support-projection";
+import * as metricsView from "../src/run-metrics";
 
 const transport = vi.hoisted(() => ({ instances: [] as { runId: string; options: { onEvent?: (event: SupportRunEvent) => void; onStatus?: (status: "connected" | "reconnecting" | "stopped") => void; onError?: (error: { code: string; message: string }) => void; onCursorConflict?: () => Promise<number | void>; afterSeq?: number }; stop: ReturnType<typeof vi.fn> }[] }));
 vi.mock("../src/support-stream", () => ({
@@ -59,6 +60,84 @@ function send(text: string) { fireEvent.change(screen.getByLabelText("输入问�
 
 describe("B06-B/C recovery projection and request epochs", () => {
   afterEach(() => { cleanup(); sessionStorage.clear(); transport.instances.length = 0; vi.unstubAllGlobals(); });
+
+  it("长会话中逐条显示流式回答和最终依据，历史指标不随增量或输入反复渲染", async () => {
+    const initial = snapshot();
+    const metrics = {
+      attempt: 1, elapsed_ms: 100, model_calls: 1, reported_tokens: 123, unknown_usage_calls: 0,
+      cache_hits: 0, cache_misses: 1, cache_errors: 0, cache_disabled: 0,
+      strategies: { direct: 1, rewrite: 0, split: 0 },
+    };
+    for (let n = 0; n < 30; n++) {
+      const id = "history-" + n;
+      initial.runs.unshift({ id, status: "completed", attempt: 1, metrics });
+      initial.messages.unshift(
+        { id: "q-" + n, run_id: id, role: "user", content: "历史问题" + n },
+        { id: "a-" + n, run_id: id, role: "assistant", content: "历史答复" + n, status: "completed" },
+      );
+    }
+    // Spy on the real per-run child, without replacing its rendering or the Markdown renderer.
+    const renders = vi.spyOn(metricsView, "RunMetrics");
+    const historyCalls = () => renders.mock.calls.filter(([props]) => props.run?.id.startsWith("history-")).length;
+    try {
+      fixture(initial);
+      await ready();
+      expect(screen.getAllByText(/第 1 次执行/)).toHaveLength(30);
+      expect(historyCalls()).toBeGreaterThanOrEqual(30);
+      renders.mockClear();
+      for (let i = 0; i < 10; i++) {
+        await emit(event("message.delta", i + 11, { message_id: "answer", revision: i + 2, text: String(i) }));
+        expect(screen.getByText("0123456789".slice(0, i + 1))).toBeInTheDocument();
+      }
+      const streamed = historyCalls();
+      renders.mockClear();
+      fireEvent.change(screen.getByLabelText("输入问题"), { target: { value: "下一个问题" } });
+      expect(screen.getByLabelText("输入问题")).toHaveValue("下一个问题");
+      const typed = historyCalls();
+      await emit(event("message.finalized", 21, {
+        message_id: "answer", revision: 12, text: "完整答复[D1]", citations: [{ id: "D1", quote: "当前依据" }],
+      }));
+      await emit(event("run.completed", 22, { metrics: { ...metrics, attempt: 2, reported_tokens: 456 } }));
+      const latest = screen.getByText("完整答复[D1]").closest("article")!;
+      expect(latest).toHaveTextContent("第 2 次执行");
+      expect(latest).toHaveTextContent("456 tokens");
+      fireEvent.click(within(latest).getByLabelText("查看引用"));
+      expect(await screen.findByText("当前依据")).toBeVisible();
+      expect({ streamed, typed }).toEqual({ streamed: 0, typed: 0 });
+    } finally {
+      renders.mockRestore();
+    }
+  });
+
+  it("跟随新回答，上翻阅读时保持位置，回到底部后继续跟随", async () => {
+    let resize: (() => void) | undefined;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(private changed: () => void) {}
+      observe(node: Element) {
+        if (node.getAttribute("aria-label") === "对话内容") resize = this.changed;
+      }
+      unobserve() {}
+      disconnect() {}
+    });
+    fixture();
+    await ready();
+    const viewport = screen.getByRole("region", { name: "对话内容" }).parentElement!;
+    let height = 2000;
+    Object.defineProperties(viewport, {
+      clientHeight: { value: 400 },
+      scrollHeight: { get: () => height },
+    });
+    resize?.();
+    expect(viewport.scrollTop).toBeGreaterThanOrEqual(1600);
+    fireEvent.scroll(viewport, { target: { scrollTop: 500 } });
+    height += 100;
+    resize?.();
+    expect(viewport.scrollTop).toBe(500);
+    fireEvent.scroll(viewport, { target: { scrollTop: 1700 } });
+    height += 100;
+    resize?.();
+    expect(viewport.scrollTop).toBeGreaterThanOrEqual(1800);
+  });
 
   it("loads new A before a retired same-URL snapshot releases its browser cache transaction", async () => {
     const f = fixture(snapshot("a", "completed", 1));

@@ -37,17 +37,23 @@ def plan(state, room):
     return None
 
 
-def select_query(query, question, hint, observations):
-    """Refine a verbatim broad query. Keep any focused model query intact."""
-    if not hint:
-        return query, "direct"
+def select_query(query, question, hint, observations, budget):
+    """Suggest a focused query and a default limit for a split action."""
+    if not hint or (query.strip() != question.strip() and query.strip() not in hint["topics"]):
+        return query, "direct", None
     topics = hint["topics"]
-    if query.strip() in topics:
-        return query, hint["mode"]
-    if query.strip() == question.strip():
-        used = {
-            item["query"].strip() for item in observations
-            if item.get("kind") == "retrieval" and isinstance(item.get("query"), str)
-        }
-        return next((topic for topic in topics if topic not in used), topics[-1]), hint["mode"]
-    return query, "direct"
+    used = {
+        item["query"].strip() for item in observations
+        if item.get("kind") == "retrieval" and isinstance(item.get("query"), str)
+    }
+    pending = [topic for topic in topics if topic not in used]
+    if query.strip() not in topics:
+        query = pending[0] if pending else topics[-1]
+    limit = None
+    if hint["mode"] == "split" and pending:
+        # Recalculate from distinct evidence after every search. Fewer or
+        # duplicate hits leave more room for the next topic.
+        share = max(1, budget["remaining_document_slots"] // len(pending))
+        if share < budget["default_per_query_limit"]:
+            limit = share
+    return query, hint["mode"], limit

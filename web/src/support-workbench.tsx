@@ -1,11 +1,11 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Alert, App, Button, Drawer, Empty, Input, Layout, List, Space, Tag } from "antd";
 import { ArrowUpOutlined, BookOutlined, CheckOutlined, CloseOutlined, DeleteOutlined, DownloadOutlined, EditOutlined, FileSearchOutlined, FormOutlined, MenuOutlined, MessageOutlined, ReloadOutlined, SearchOutlined, StopOutlined, UploadOutlined } from "@ant-design/icons";
 import { SupportRunStream, type SupportRunEvent } from "./support-stream";
 import { token } from "./client";
 import { BrandMark } from "./brand-mark";
 import { RunMetrics } from "./run-metrics";
-import { projectSupportEvent, type Message, type Snapshot, type Citation, type ConfirmedContext } from "./support-projection";
+import { projectSupportEvent, type Message, type Run, type Snapshot, type Citation, type ConfirmedContext } from "./support-projection";
 import type { Environment, ScopePatch } from "./diagnostic-scope";
 
 const AssistantMarkdown = lazy(() => import("./assistant-markdown"));
@@ -117,6 +117,66 @@ function snapshotError(value: Snapshot): string {
   if (!run.error || !["failed", "timed_out"].includes(run.status)) return "";
   if (run.error.message?.includes("缺少 DASHSCOPE_API_KEY")) return "模型服务暂不可用，请稍后重试。";
   return `${run.status === "timed_out" ? "运行超时" : "运行失败"}：${run.error.type || "UnknownError"}：${run.error.message || "后台运行失败"}`;
+}
+
+const MessageRow = memo(function MessageRow({ item, run, onCitations }: {
+  item: Message;
+  run?: Run;
+  onCitations: (citations: Citation[]) => void;
+}) {
+  return (
+    <article className={`support-message ${item.role}`}>
+      <div className="support-message-meta">
+        <span className="support-role">{item.role === "user" ? "你" : <><BrandMark />SupportAgent</>}</span>
+        {item.status === "partial" && <Tag color="orange">部分完成</Tag>}
+      </div>
+      {item.role === "assistant"
+        ? <Suspense fallback={<p>{item.content || "正在生成…"}</p>}>
+          <AssistantMarkdown content={item.content || "正在生成…"} />
+        </Suspense>
+        : <p>{item.content}</p>}
+      {item.citations?.length ? (
+        <div className="support-message-actions">
+          <Button type="default" size="small" icon={<FileSearchOutlined />} aria-label="查看引用"
+            onClick={() => onCitations(item.citations || [])}>查看引用（{item.citations.length}）</Button>
+        </div>
+      ) : null}
+      {run && <RunMetrics run={run} />}
+    </article>
+  );
+});
+
+function useThreadScroll(conversationId: string | undefined, showingSearch: boolean) {
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const threadRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    const thread = threadRef.current;
+    if (!viewport || !thread) return;
+    if (showingSearch) {
+      viewport.scrollTop = 0;
+      return;
+    }
+    if (!conversationId) return;
+    let following = true;
+    const trackPosition = () => {
+      following = viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 32;
+    };
+    const follow = () => {
+      if (following) viewport.scrollTop = viewport.scrollHeight;
+    };
+    // Markdown, expanded metrics and the composer can resize independently of SSE events.
+    const observer = new ResizeObserver(follow);
+    observer.observe(thread);
+    observer.observe(viewport);
+    viewport.addEventListener("scroll", trackPosition, { passive: true });
+    follow();
+    return () => {
+      observer.disconnect();
+      viewport.removeEventListener("scroll", trackPosition);
+    };
+  }, [conversationId, showingSearch]);
+  return { viewportRef, threadRef };
 }
 
 export function WorkspacePage() {
@@ -793,9 +853,12 @@ export default function SupportWorkbench() {
   }
 
   const activeRun = snapshot?.runs.slice().reverse().find((run) => ["queued", "running"].includes(run.status));
+  const { viewportRef, threadRef } = useThreadScroll(snapshot?.conversation.id, searchHits.length > 0);
   // Restored runs may have several drafts or only the question if generation failed.
-  const lastMessageByRun = new Map(snapshot?.messages.map(({ run_id, id }) => [run_id, id] as const));
-  const runsById = new Map(snapshot?.runs.map((run) => [run.id, run] as const));
+  const lastMessageByRun = useMemo(
+    () => new Map(snapshot?.messages.map(({ run_id, id }) => [run_id, id] as const)), [snapshot?.messages],
+  );
+  const runsById = useMemo(() => new Map(snapshot?.runs.map((run) => [run.id, run] as const)), [snapshot?.runs]);
   const canEditScope = !busy && !uncertainSend && !activeRun && !pendingRecovery;
   const scopeConversation = current && snapshot?.conversation.id === current.id ? snapshot.conversation : undefined;
   const pendingScope = scopeChange?.context_patch;
@@ -1034,7 +1097,7 @@ export default function SupportWorkbench() {
           </Space>
         </header>
         <div className={`support-sheet-body${promptHome ? " is-prompt-home" : ""}`}>
-          <div className="support-sheet-scroll">
+          <div className="support-sheet-scroll" ref={viewportRef}>
             {error && <Alert className="support-alert" type="error" showIcon closable onClose={() => setError("")} message={error} />}
             {searchHits.length > 0 && (
               <section className="support-search-results" aria-label="检索命中">
@@ -1045,7 +1108,7 @@ export default function SupportWorkbench() {
                 {searchHits.map((hit) => <article key={hit.chunk_id}><strong>{hit.title || "资料"}</strong><p>{hit.text}</p><small className="num">{hit.start}:{hit.end}{hit.page ? ` · 第 ${hit.page} 页` : ""}</small></article>)}
               </section>
             )}
-            <section className="support-thread" aria-label="对话内容">
+            <section className="support-thread" ref={threadRef} aria-label="对话内容">
               {emptyThread && (
                 <div className="support-empty-guide">
                   <h2>{current ? "你想了解或排查什么？" : "开始一个技术会话"}</h2>
@@ -1053,20 +1116,12 @@ export default function SupportWorkbench() {
                 </div>
               )}
               {snapshot?.messages.map((item) => (
-                <article key={item.id} className={`support-message ${item.role}`}>
-                  <div className="support-message-meta">
-                    <span className="support-role">{item.role === "user" ? "你" : <><BrandMark />SupportAgent</>}</span>
-                    {item.status === "partial" && <Tag color="orange">部分完成</Tag>}
-                  </div>
-                  {item.role === "assistant"
-                    ? <Suspense fallback={<p>{item.content || "正在生成…"}</p>}>
-                      <AssistantMarkdown content={item.content || "正在生成…"} />
-                    </Suspense>
-                    : <p>{item.content}</p>}
-                  {item.citations?.length ? <div className="support-message-actions"><Button type="default" size="small" icon={<FileSearchOutlined />} aria-label="查看引用" onClick={() => setCitationOpen(item.citations || [])}>查看引用（{item.citations.length}）</Button></div> : null}
-                  {lastMessageByRun.get(item.run_id) === item.id &&
-                    <RunMetrics run={runsById.get(item.run_id)} />}
-                </article>
+                <MessageRow
+                  key={item.id}
+                  item={item}
+                  run={lastMessageByRun.get(item.run_id) === item.id ? runsById.get(item.run_id) : undefined}
+                  onCitations={setCitationOpen}
+                />
               ))}
               {tools.length > 0 && <section className="support-tools"><button type="button" className="support-tools-toggle" onClick={() => setToolsOpen((value) => !value)}>工具调用（{tools.length}）{toolsOpen ? " ▲" : " ▼"}</button>{toolsOpen && tools.map((item) => <div key={item.id} className="support-tool"><strong>{item.title}</strong><Tag>{item.status}</Tag><pre>{item.detail}</pre></div>)}</section>}
             </section>

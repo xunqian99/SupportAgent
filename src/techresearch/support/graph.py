@@ -329,6 +329,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if response_format is not None and response_format.get("type") != "json_schema":
             response_format = None
         decision_system = SYSTEM if engine.allowed_tools or policy is not None else DOCUMENT_DECISION_SYSTEM
+        document_budget = document_retrieval_budget(state["observations"])
         hint = state.get("query_plan")
         if hint:
             decision_system += (
@@ -343,7 +344,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             tool_schemas={name: schema for name, schema in getattr(engine.tools, "schemas", {}).items() if name in engine.allowed_tools},
             limits={
                 "max_steps": state["max_steps"], "max_tool_calls": state["max_tool_calls"],
-                "document_retrieval": document_retrieval_budget(state["observations"]),
+                "document_retrieval": document_budget,
                 **({"query_plan": hint} if hint else {}),
             },
             correction=state.get("decision_error"),
@@ -409,8 +410,11 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         action = AgentAction.model_validate(raw)
         strategy = "direct"
         if action.kind == "retrieve":
-            query, strategy = select_query(action.query, state["question"], hint, state["observations"])
-            action = action.model_copy(update={"query": query})
+            query, strategy, limit = select_query(
+                action.query, state["question"], hint, state["observations"], document_budget,
+            )
+            if saved is None:
+                action = action.model_copy(update={"query": query, "document_limit": action.document_limit or limit})
         public = {"kind": action.kind}
         for kind, name in (("retrieve", "query"), ("call_tool", "tool_name"), ("clarify", "question")):
             if action.kind == kind:

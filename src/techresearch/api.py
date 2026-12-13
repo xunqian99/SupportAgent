@@ -643,26 +643,41 @@ def create_app(config: Settings | None = None, sessions=None):
         cursor = max(after_seq, last_event_id)
         # Check ownership and the cursor before committing HTTP 200. Reuse the
         # first page, and keep blocking database reads off the event loop.
-        first_page = await asyncio.to_thread(support_events.event_page, user, run_id, cursor)
+        async def read_page(through_seq=None):
+            return await asyncio.to_thread(
+                support_events.event_page, user, run_id, cursor, limit=64, through_seq=through_seq,
+            )
+
+        page = await read_page()
+        # A one-shot replay ends at the cursor observed before headers were sent.
+        replay_end = page.last_seq if once else None
 
         async def stream():
-            nonlocal cursor
-            for poll in range(1200):
-                page = first_page if poll == 0 else await asyncio.to_thread(
-                    support_events.event_page, user, run_id, cursor,
-                )
-                rows = page.events
-                for row in rows:
+            nonlocal cursor, page
+            polls = 0
+            while True:
+                for row in page.events:
                     cursor = row["seq"]
                     yield (
                         f"id: {row['seq']}\nevent: {row['type']}\n"
                         f"data: {json.dumps(row, ensure_ascii=False)}\n\n"
                     )
-                if once or (page.status in TERMINAL and cursor >= page.last_seq) or await request.is_disconnected():
+                caught_up = cursor >= (replay_end if once else page.last_seq)
+                if caught_up and (once or page.status in TERMINAL):
                     break
-                if not rows:
-                    yield ": heartbeat\n\n"
-                await asyncio.sleep(0.5)
+                if await request.is_disconnected():
+                    break
+                if caught_up:
+                    polls += 1
+                    if not page.events:
+                        yield ": heartbeat\n\n"
+                    if polls >= 1200:
+                        break
+                    await asyncio.sleep(0.5)
+                elif not page.events:
+                    # Avoid a tight loop if the journal cannot supply its advertised tail.
+                    break
+                page = await read_page(replay_end)
 
         return StreamingResponse(
             stream(),
