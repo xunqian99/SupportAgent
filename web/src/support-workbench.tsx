@@ -6,6 +6,7 @@ import { token } from "./client";
 import { BrandMark } from "./brand-mark";
 import { RunMetrics } from "./run-metrics";
 import { projectSupportEvent, type Message, type Run, type Snapshot, type Citation, type ConfirmedContext } from "./support-projection";
+import { answerGaps, CitationExcerpt, messageMarkdown } from "./support-citations";
 import type { Environment, ScopePatch } from "./diagnostic-scope";
 
 const AssistantMarkdown = lazy(() => import("./assistant-markdown"));
@@ -37,16 +38,6 @@ function canIndex({ source, version }: SourcePreview) {
     && (version.retrieval_status === "keyword_only" || version.retrieval_status === "profile_mismatch");
 }
 
-function citationText(citation: Citation) {
-  if (citation.kind !== "runtime") return citation.quote || citation.title || "未保存摘录";
-  const fields = [
-    citation.tool_name && `工具 ${citation.tool_name}`,
-    citation.environment_id && `环境 ${citation.environment_id}`,
-    citation.observed_at && `采样时间 ${citation.observed_at}`,
-    citation.observation_id && `采样编号 ${citation.observation_id}`,
-  ];
-  return fields.filter(Boolean).join(" · ") || citation.quote || "未保存采样信息";
-}
 const uploadMediaTypes: Record<string, string> = {
   md: "text/markdown",
   markdown: "text/markdown",
@@ -106,11 +97,6 @@ async function supportApi<T>(path: string, options: RequestInit = {}): Promise<T
     throw new SupportApiError(typeof body.detail === "string" ? body.detail : "请求失败", response.status);
   }
   return response.json() as Promise<T>;
-}
-
-function answerGaps(run?: Run): string[] {
-  if (run?.status !== "partial" || !Array.isArray(run.gaps)) return [];
-  return [...new Set(run.gaps.filter((gap) => typeof gap === "string").map((gap) => gap.trim()).filter(Boolean))];
 }
 
 function hasAnswer(item?: Message): boolean {
@@ -828,7 +814,9 @@ export default function SupportWorkbench() {
 
   function exportConversation() {
     if (!snapshot) return;
-    const markdown = [`# ${snapshot.conversation.title}`, "", ...snapshot.messages.map((item) => `## ${item.role === "user" ? "用户" : "SupportAgent"}\n\n${item.content}\n${item.citations?.map((citation, index) => `\n> [${citation.id || index + 1}] ${citationText(citation)}`).join("") || ""}`)].join("\n");
+    const markdown = [`# ${snapshot.conversation.title}`, ...snapshot.messages.map((item) =>
+      messageMarkdown(item, lastMessageByRun.get(item.run_id) === item.id ? runsById.get(item.run_id) : undefined)
+    )].join("\n\n");
     const url = URL.createObjectURL(new Blob([markdown], { type: "text/markdown;charset=utf-8" }));
     const anchor = document.createElement("a");
     anchor.href = url;
@@ -1194,7 +1182,7 @@ export default function SupportWorkbench() {
           <article key={citation.id || index}>
             <strong>{citation.id || `[${index + 1}]`} {citation.title || (citation.kind === "runtime" ? "运行采样" : "来源")}</strong>
             {citation.page ? <small>第 {citation.page} 页</small> : null}
-            <blockquote>{citationText(citation)}</blockquote>
+            <CitationExcerpt citation={citation} />
             {citation.uri && <a href={citation.uri} target="_blank" rel="noreferrer">打开来源</a>}
           </article>
         ))}</div>

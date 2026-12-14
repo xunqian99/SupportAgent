@@ -139,6 +139,7 @@ def support_run(run_id: str):
             partial_guidance=current.support_partial_guidance,
             status_shortcut=current.support_status_shortcut,
             repeat_guard=current.support_repeat_guard,
+            grounded_answers=current.support_grounded_answers,
             answer_review=current.support_answer_review,
             allowed_tools=tools.allowed_tools,
             persistence=SupportGraphPersistence(sessions, claim),

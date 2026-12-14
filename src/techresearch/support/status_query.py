@@ -104,7 +104,8 @@ def _bound(observation, entry):
     return True
 
 
-def _worker_status(result):
+def worker_control_reading(result):
+    """Validate the two control replies before describing a worker observation."""
     ping, queues = result.get("ping_responded"), result.get("queues_responded")
     subscribed = result.get("queue_subscribed")
     if type(ping) is not bool or type(queues) is not bool:
@@ -139,7 +140,7 @@ def render_status(observation, entry) -> tuple[str, list[str]]:
         if name == _SERVICE and result.get("service", service) != service:
             fact = None
         elif name == _WORKER or service == "worker":
-            fact = _worker_status(result)
+            fact = worker_control_reading(result)
         elif name == _DATABASE:
             if result.get("reachable") is True and result.get("read_only") is True:
                 fact = ("数据库只读连接成功，未验证业务写入", [])

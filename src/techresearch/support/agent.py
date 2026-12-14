@@ -221,6 +221,7 @@ class SupportReActEngine:
         partial_guidance: bool = False,
         status_shortcut: bool = False,
         repeat_guard: bool = False,
+        grounded_answers: bool = False,
         answer_review: Literal["off", "rules", "model"] = "off",
     ):
         self.provider = provider
@@ -232,6 +233,7 @@ class SupportReActEngine:
         self.partial_guidance = partial_guidance
         self.status_shortcut = status_shortcut
         self.repeat_guard = repeat_guard
+        self.grounded_answers = grounded_answers
         if answer_review not in ("off", "rules", "model"):
             raise ReActError("不支持的回答复核方式")
         self.answer_review = answer_review

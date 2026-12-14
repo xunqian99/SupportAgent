@@ -355,7 +355,9 @@ def test_context_worker_uses_accepted_snapshot_instead_of_later_conversation_sta
             prompts.append(json.loads(prompt))
             return schema.model_validate({"kind": "finish", "answer": "依据已确认条件查询。"})
 
-    monkeypatch.setattr(worker, "settings", lambda: context_api["config"])
+    # This scoped-context fixture streams its scripted plain-text action.
+    config = context_api["config"].model_copy(update={"support_grounded_answers": False})
+    monkeypatch.setattr(worker, "settings", lambda: config)
     monkeypatch.setattr(worker, "make_sessions", lambda _: session_factory)
     monkeypatch.setattr(worker, "Bailian", lambda _: RecordingProvider())
     result = worker.support_run.run(first.json()["run_id"])

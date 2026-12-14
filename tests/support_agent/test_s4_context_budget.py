@@ -314,7 +314,8 @@ def worker_budget_case(session_factory, users, monkeypatch):
 
     owner, _ = users
     model = RecordingModel()
-    monkeypatch.setattr(worker, "settings", lambda: Settings(_env_file=None))
+    # Keep the legacy scripted stream for the original request-sizing checks.
+    monkeypatch.setattr(worker, "settings", lambda: Settings(_env_file=None, support_grounded_answers=False))
     monkeypatch.setattr(worker, "make_sessions", lambda _: session_factory)
     monkeypatch.setattr(worker, "Bailian", lambda _: model)
     monkeypatch.setattr(QwenSizingCounter, "from_directory", classmethod(lambda cls, path: CharacterCounter()))

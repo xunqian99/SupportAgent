@@ -439,6 +439,60 @@ describe("SupportAgent v2 工作台", () => {
     }
   });
 
+  it("原句按 Unicode 字符定位，导出对话保留原文与最后一次回答的限制", async () => {
+    const conversation = { id: "c-spans", title: "原文复核" };
+    const support = { quote: "先查队列", start: 43, end: 47 };
+    const citation = {
+      id: "D1", title: "手册", page: 2, start: 40, end: 52, quote: "📕第一先查队列再核对日志",
+      supporting_quotes: [support, support, { quote: "错位", start: 43, end: 46 },
+        { quote: "再核对日志", start: 47, end: 52 }, null],
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/conversations")) return Response.json([conversation]);
+      if (url.endsWith("/sources")) return Response.json([]);
+      if (url.endsWith("/snapshot")) return Response.json({
+        conversation, runs: [{ id: "run", status: "partial", gaps: [" 范围待核实 ", "范围待核实", ""] }],
+        messages: [{ id: "q", run_id: "run", role: "user", content: "怎么排查" },
+          { id: "a0", run_id: "run", role: "assistant", content: "旧稿" },
+          { id: "a", run_id: "run", role: "assistant", content: "见手册[D1]。", citations: [citation] }],
+      });
+      throw new Error("unexpected " + url);
+    }));
+    const create = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:local-md");
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => undefined);
+    try {
+      renderApp();
+      await screen.findByText("见手册[D1]。", {}, { timeout: 5000 });
+      fireEvent.click(screen.getByRole("button", { name: "导出对话" }));
+      const reader = new FileReader();
+      const markdown = await new Promise<string>((resolve, reject) => {
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(create.mock.calls[0][0] as Blob);
+      });
+      expect(markdown.match(/范围待核实/g)).toHaveLength(1);
+      expect(markdown.indexOf("回答限制")).toBeGreaterThan(markdown.indexOf("见手册"));
+      expect(markdown).toContain("引用原句");
+      expect(markdown).toContain("43:47");
+      expect(markdown).toContain(citation.quote);
+      expect(markdown).not.toContain("错位");
+      fireEvent.click(screen.getByRole("button", { name: "查看引用" }));
+      const drawer = await screen.findByRole("dialog");
+      expect(within(drawer).getByText("先查队列")).toBeVisible();
+      expect(within(drawer).getByText("再核对日志")).toBeVisible();
+      expect(drawer).toHaveTextContent("43:47");
+      expect(drawer).not.toHaveTextContent("错位");
+      const summary = within(drawer).getByText("完整片段");
+      expect(summary.closest("details")).not.toHaveAttribute("open");
+      fireEvent.click(summary);
+      expect(summary.closest("details")).toHaveTextContent(citation.quote);
+    } finally {
+      click.mockRestore();
+      create.mockRestore();
+    }
+  });
+
   it("上传本地文档，等待解析完成后刷新文档库", async () => {
     const filename = "队列运行手册.md";
     const content = "# 队列运行手册\n\n先检查任务路由配置。";

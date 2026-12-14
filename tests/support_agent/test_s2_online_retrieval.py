@@ -174,6 +174,7 @@ def test_worker_reuses_vector_but_reranks_and_verifies_each_time(
 ):
     """Run the production worker entry twice with real PG/Redis and a scripted provider."""
     import asyncio
+    import json
 
     from techresearch import worker
     from techresearch.support.events import SupportEventStore
@@ -199,6 +200,12 @@ def test_worker_reuses_vector_but_reranks_and_verifies_each_time(
         {"kind": "finish", "answer": "依据手册。"},
     ] * 2)
     provider.config = config
+    # Return the actual top result using the default answer protocol.
+    async def select_result(system, prompt):
+        entry, = json.loads(prompt)["evidence_catalog"]
+        yield json.dumps([entry["id"], entry["citation"]["quote"], "手册包含 task_routes"]) + "\nEND"
+
+    provider.stream_text = select_result
     provider.embedding_profile = PROFILE
     provider.embed = AsyncMock(return_value=[QUERY_VECTOR])
     provider.rerank = AsyncMock(return_value=[(1, 0.9), (0, 0.1)])
@@ -214,6 +221,8 @@ def test_worker_reuses_vector_but_reranks_and_verifies_each_time(
         payload = next(item["payload"] for item in events if item["type"] == "retrieval.completed")
         assert payload["scheme"] == "hybrid_rerank" and payload["count"] == 1
         assert payload["citations"][0]["quote"] == provider.rerank.await_args.args[1][1]
+        answer, = events[-1]["payload"]["citations"]
+        assert answer["supporting_quotes"][0]["quote"] == payload["citations"][0]["quote"]
         assert events[-1]["payload"]["tool_calls"] == 1
         metrics = events[-1]["payload"]["metrics"]
         assert metrics["cache_hits"] == iteration

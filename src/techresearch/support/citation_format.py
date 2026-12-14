@@ -20,6 +20,26 @@ def reference_ids(text):
     return list(dict.fromkeys(name for name, _, _ in reference_spans(text)))
 
 
+def checked_quotes(citation, spans):
+    """Return unique, verifiable half-open ranges in the original parsed text."""
+    text, base = citation.get("quote"), citation.get("start")
+    if (citation.get("kind") == "runtime" or not isinstance(text, str)
+            or type(base) is not int or base < 0 or not isinstance(spans, list)):
+        return []
+    checked = []
+    for span in spans:
+        if not isinstance(span, dict):
+            continue
+        start, end = span.get("start"), span.get("end")
+        if type(start) is not int or type(end) is not int or not base <= start < end <= base + len(text):
+            continue
+        quote = text[start - base:end - base]
+        item = {"quote": quote, "start": start, "end": end}
+        if span.get("quote") == quote and item not in checked:
+            checked.append(item)
+    return checked
+
+
 def mask_historical_references_v4(text):
     """Read old prompt receipts with their original finite bracket encoding."""
     def replacement(match):

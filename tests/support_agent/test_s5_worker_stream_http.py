@@ -79,6 +79,9 @@ def supplier_app(state):
             action = {"kind":"finish", "answer":"旧决策答案不可发布"} if prompt["observations"] else {
                 "kind":"call_tool", "tool_name":"get_worker_status", "arguments":{"environment_id":"demo"},
             }
+            if state["grounded"] and not prompt["observations"]:
+                action = {"kind": "call_tool", "tool_name": "get_service_health",
+                          "arguments": {"environment_id": "demo", "service_id": "api"}}
             return JSONResponse({
                 "id":"chatcmpl-b04-fixture", "object":"chat.completion", "created":1795350000,
                 "model":body["model"], "choices":[{"index":0,"message":{"role":"assistant","content":json.dumps(action,ensure_ascii=False)},"finish_reason":"stop"}],
@@ -94,14 +97,17 @@ def supplier_app(state):
 
         async def stream():
             try:
-                yield event(PREFIX)
+                if state["grounded"]:
+                    yield event('["O1", "捏造数据", "错误归因"]\n["CHECK", "核')
+                else:
+                    yield event(PREFIX)
                 state["first_sent"].set()
                 while not state["release"].is_set():
                     await asyncio.sleep(0.02)
                 if state["disconnect"]:
                     yield b"data: "
                     raise RuntimeError("intentional fixture TCP interruption")
-                yield event(TAIL)
+                yield event('对同一时期的日志"]\nEND' if state["grounded"] else TAIL)
                 yield event(finish="stop")
                 yield event(usage=True)
                 yield b"data: [DONE]\n\n"
@@ -127,9 +133,12 @@ def http_case(session_factory, users, real_mcp_process, monkeypatch, support_wor
     with session_factory.begin() as session:
         session.add(SessionToken(token_hash=hashlib.sha256(token.encode()).hexdigest(), user_id=owner, expires_at=now()+timedelta(hours=1)))
     state = {"requests":[],"release":threading.Event(),"first_sent":threading.Event(),"closed":threading.Event(),"disconnect":False}
+    state["grounded"] = options.get("grounded", False)
     with tcp_server(supplier_app(state)) as provider_url:
-        # Force the supplier's streaming path for interruption and lease tests.
-        config = configuration(owner, support_status_shortcut=False, dashscope_api_key="test-b04-http-only", model_base_url=provider_url+"/v1", data_dir=str(tmp_path),
+        # Original interruption/lease fixtures send unstructured text. Exercise
+        # the production default separately with actual protocol chunks.
+        overrides = {} if state["grounded"] else {"support_grounded_answers": False}
+        config = configuration(owner, support_status_shortcut=False, **overrides, dashscope_api_key="test-b04-http-only", model_base_url=provider_url+"/v1", data_dir=str(tmp_path),
             langfuse_public_key="", langfuse_secret_key="", support_mcp_connections=[{"environment_id":"demo","url":real_mcp_process["url"],"token":real_mcp_process["token"]}])
         monkeypatch.setattr(worker,"settings",lambda:config)
         monkeypatch.setattr(worker,"make_sessions",lambda _:session_factory)
@@ -138,7 +147,8 @@ def http_case(session_factory, users, real_mcp_process, monkeypatch, support_wor
                 response = client.post("/api/v2/conversations",json={"title":"真实HTTP增量"})
                 assert response.status_code == 201, response.text
                 conversation = response.json()["id"]
-                accepted=client.post(f"/api/v2/conversations/{conversation}/messages",json={"content":"检查worker当前状态","client_message_id":uuid4().hex,"context_patch":{"environment_id":"demo","service_id":"worker"},"expected_context_revision":0})
+                target = "api" if state["grounded"] else "worker"
+                accepted=client.post(f"/api/v2/conversations/{conversation}/messages",json={"content":f"检查{target}当前状态","client_message_id":uuid4().hex,"context_patch":{"environment_id":"demo","service_id":target},"expected_context_revision":0})
                 assert accepted.status_code == 202, accepted.text
                 run_id=accepted.json()["run_id"]
                 with ThreadPoolExecutor(max_workers=1) as pool:
@@ -205,6 +215,27 @@ def test_b04_formal_sdk_worker_http_sse_resume_and_export(http_case):
     assert mcp_methods.count("initialize")==mcp_methods.count("tools/call")==1
     assert case["mcp"]["token"] not in json.dumps(rows) and "旧决策答案" not in json.dumps(rows,ensure_ascii=False)
     print(json.dumps({"scope":"actual TCP supplier + actual SDK + formal worker + PG + HTTP MCP + product HTTP/SSE, scripted supplier/probe/counter", "events":len(rows),"model_http_requests":3,"stream_requests":1,"mcp_calls":1,"status":"completed","real_bailian":False},ensure_ascii=False))
+
+
+@pytest.mark.parametrize("http_case", [{"grounded": True}], indirect=True)
+def test_grounded_default_sdk_to_snapshot_and_export(http_case):
+    case = http_case
+    assert case["state"]["first_sent"].wait(5)
+    url = f"/api/v2/runs/{case['run_id']}"
+    with case["client"].stream("GET", url + "/events") as response:
+        first = next(item for item in events(response) if item["type"] == "message.delta")
+    assert "可达 [O1]" in first["payload"]["text"] and not case["future"].done()
+    case["state"]["release"].set()
+    assert case["future"].result(timeout=5)["status"] == "completed"
+    rows = list(events(case["client"].get(url + "/events", params={"once": "true"})))
+    text = "".join(row["payload"]["text"] for row in rows if row["type"] == "message.delta")
+    assert text == first["payload"]["text"] + "\n\n建议核对同一时期的日志。"
+    snapshot = case["client"].get(f"/api/v2/conversations/{case['conversation_id']}/snapshot").json()
+    report = case["client"].post(url + "/reports", json={"operation_key": "grounded-default"}).json()
+    assert snapshot["messages"][-1]["content"] == report["data"]["answer"] == text
+    assert report["data"]["citations"][0]["id"] == "O1"
+    for term in ("错误归因", "捏造数据", '["CHECK"', "旧决策答案"):
+        assert term not in str([rows, snapshot, report])
 
 
 def test_b04_actual_supplier_tcp_interruption_retains_partial_without_retry(http_case):

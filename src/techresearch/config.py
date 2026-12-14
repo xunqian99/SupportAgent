@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     support_partial_guidance: bool = True
     support_status_shortcut: bool = True
     support_repeat_guard: bool = True
+    support_grounded_answers: bool = True
     support_answer_review: Literal["off", "rules", "model"] = "rules"
     support_query_cache_ttl_seconds: int = Field(default=0, ge=0, le=86400)
     embedding_model: str = "text-embedding-v4"

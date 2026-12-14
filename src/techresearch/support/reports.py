@@ -12,6 +12,7 @@ from ..storage import (
     SupportRunEvent,
     now,
 )
+from .citation_format import checked_quotes
 from .events import TERMINAL, EventConflict
 
 
@@ -121,6 +122,36 @@ def _report_payload(
     return result
 
 
+def _quoted_lines(value):
+    # Preserve multiline snippets as inert code, even when the document contains
+    # Markdown headings or its own fences.
+    return ["    " + line for line in str(value or "").splitlines()]
+
+
+def _markdown_excerpt(citation):
+    spans = checked_quotes(citation, citation.get("supporting_quotes"))
+    if not spans:
+        return [f"> {citation.get('quote', '')}"]
+    lines = []
+    for span in spans:
+        lines.extend([f"引用原句（字符 {span['start']}:{span['end']}）", "",
+                      *_quoted_lines(span["quote"]), ""])
+    lines.extend(["完整片段", "", *_quoted_lines(citation["quote"])])
+    return lines
+
+
+def _html_excerpt(citation):
+    spans = checked_quotes(citation, citation.get("supporting_quotes"))
+    quote = "<blockquote>" + escape(str(citation.get("quote") or "")) + "</blockquote>"
+    if not spans:
+        return quote
+    extracts = "".join(
+        f"<small>引用原句（字符 {span['start']}:{span['end']}）</small>"
+        f"<blockquote>{escape(span['quote'])}</blockquote>" for span in spans
+    )
+    return extracts + "<details><summary>完整片段</summary>" + quote + "</details>"
+
+
 def _render_markdown(title: str, data: dict, created_at: str) -> str:
     lines = [
         f"# {title}",
@@ -162,7 +193,7 @@ def _render_markdown(title: str, data: dict, created_at: str) -> str:
                 [
                     f"### [{citation.get('id', index)}] {title_text}",
                     "",
-                    f"> {citation.get('quote', '')}",
+                    *_markdown_excerpt(citation),
                     "",
                     f"来源：{citation.get('uri', '')}",
                     f"环境：{citation.get('environment_id', '')}，采样时间：{citation.get('observed_at', '')}",
@@ -185,7 +216,7 @@ def _render_markdown(title: str, data: dict, created_at: str) -> str:
 
 def _render_html(title: str, data: dict, created_at: str) -> str:
     def text(value) -> str:
-        return escape(str(value or ""))
+        return escape("" if value is None else str(value))
 
     observations = "".join(
         "<li>"
@@ -197,13 +228,13 @@ def _render_html(title: str, data: dict, created_at: str) -> str:
         for item in data["observations"]
     ) or "<li>无</li>"
     citations = "".join(
-        "<article><h3>[{index}] {title}</h3><blockquote>{quote}</blockquote>"
+        "<article><h3>[{index}] {title}</h3>{quote}"
         "<p>来源：<a rel=\"noreferrer\" href=\"{uri}\">{uri}</a></p>"
         "<small>版本：{version} · 片段：{chunk} · 范围：{start}:{end} · 页码：{page}"
         " · 环境：{environment} · 采样时间：{observed_at}{runtime_identity}</small></article>".format(
             index=text(citation.get("id", index)),
             title=text(citation.get("title") or "来源"),
-            quote=text(citation.get("quote")),
+            quote=_html_excerpt(citation),
             uri=_safe_href(citation.get("uri")),
             version=text(citation.get("version_id")),
             chunk=text(citation.get("chunk_id")),
@@ -234,7 +265,8 @@ def _render_html(title: str, data: dict, created_at: str) -> str:
         + text(title)
         + "</title><style>body{max-width:860px;margin:40px auto;padding:0 24px;"
         "font:16px/1.8 system-ui;color:#202b36}blockquote{border-left:3px solid #248477;"
-        "padding-left:16px}article{border-top:1px solid #d9e2ec;padding:16px 0}"
+        "padding-left:16px;white-space:pre-wrap}article{border-top:1px solid #d9e2ec;padding:16px 0;"
+        "overflow-wrap:anywhere}summary{cursor:pointer}"
         "small{color:#52606e}</style></head><body><main><h1>"
         + text(title)
         + "</h1><p>状态："

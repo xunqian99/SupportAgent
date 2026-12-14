@@ -349,6 +349,8 @@ def test_formal_worker_uses_retry_question_context_and_separate_answer(session_f
             return schema.model_validate({"kind": "finish", "answer": "显式测试意图"})
         async def stream_text(self, system, prompt):
             yield "显式测试供应商的新回答"
+    config = worker.settings().model_copy(update={"support_grounded_answers": False})
+    monkeypatch.setattr(worker, "settings", lambda: config)
     monkeypatch.setattr(worker, "make_sessions", lambda config: session_factory)
     monkeypatch.setattr(worker, "Bailian", lambda config: Provider())
     result = worker.support_run.run(accepted["run_id"])

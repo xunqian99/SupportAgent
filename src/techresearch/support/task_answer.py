@@ -168,7 +168,10 @@ def build_task_answer_plan(prompt, catalog, scope):
         measured = duration if type(duration) is int and duration >= 0 else None
         event_refs.setdefault(task, {}).setdefault(reference, set()).add((row["event"], measured))
     profile = scope.get("profile_id")
-    all_events = {event for refs in event_refs.values() for events in refs.values() for event, _ in events}
+    # An unqualified user response cannot establish a relationship across tasks.
+    lab = profile == "task-lifecycle"
+    related = event_refs.get(next(iter(tasks)), {}) if lab and len(tasks) == 1 else {}
+    all_events = {event for events in related.values() for event, _ in events}
 
     lead = ["## 诊断结论"]
     _, response_values, response = _user_response_details(packet, allow_question_fallback=bool(tasks))
@@ -183,7 +186,7 @@ def build_task_answer_plan(prompt, catalog, scope):
             for ref, events in refs.items():
                 names = []
                 for event, elapsed in sorted(events, key=lambda value: (value[0], -1 if value[1] is None else value[1])):
-                    name = TASK_EVENTS.get(event, event) if profile == "task-lifecycle" else event
+                    name = TASK_EVENTS.get(event, event) if lab else event
                     names.append(name if elapsed is None else f"{name}（记录耗时 {elapsed}ms）")
                 details.append(f"{'、'.join(names)} [{ref}]")
             if details:
@@ -192,13 +195,12 @@ def build_task_answer_plan(prompt, catalog, scope):
                 lead.append(f"任务 {task} 在本轮可见记录中缺少可引用的阶段事件。")
         error_code = response_values.get("error_code")
         status_value = response_values.get("status")
-        if error_code == "storage_unavailable":
+        if lab and error_code == "storage_unavailable":
             db_probe = _failing_probe(catalog, by_observation, "check_database_connection")
             if "result.write_committed" in all_events:
                 lead.append(
-                    "先前的 result.write_committed 记录表明 worker 在结果写入阶段曾提交写入事务；"
-                    '当前用户查询返回 HTTP 503（error_code="storage_unavailable"）发生在后续结果读取阶段，'
-                    "二者时点与操作阶段不同，因此可以并存；后续查询存储不可用不推翻先前的写入提交记录。"
+                    "写入提交记录与所报存储访问错误可以并存。写入和读取是不同的操作，"
+                    "要分别核对两个时点。后续访问失败不能推翻先前的提交记录。"
                 )
             if db_probe:
                 db_ref, db_code = db_probe
@@ -208,13 +210,9 @@ def build_task_answer_plan(prompt, catalog, scope):
                 )
             else:
                 lead.append("当前未直接读取业务结果行，写入数据是否完整可读仍待存储访问恢复后通过 GET /tasks/{task_id} 实查确认。")
-        elif error_code == "downstream_timeout" or status_value == "failed":
-            if "downstream.request_timeout" in all_events or "result.write_committed" in all_events:
-                lead.append(
-                    '可见日志中的 worker 下游请求超时（downstream.request_timeout）或写入提交记录，'
-                    '与用户侧报告的 status="failed"、error_code="downstream_timeout"（publication_state="published"）结果一致：'
-                    'publication_state="published" 仅说明发布调用曾获确认，失败发生在下游执行阶段；诊断方未直接读取 PostgreSQL 业务结果行字段本身。'
-                )
+        elif lab and error_code == "downstream_timeout":
+            if "downstream.request_timeout" in all_events:
+                lead.append("同任务日志也记录了下游请求超时。尚未直接读取业务结果行，保存内容仍待核对。")
             dep_probe = _failing_probe(catalog, by_observation, "get_dependency_status")
             if dep_probe:
                 dep_ref, dep_code = dep_probe
@@ -223,9 +221,9 @@ def build_task_answer_plan(prompt, catalog, scope):
                     "仍须按任务编号通过 GET /tasks/{task_id} 核对原任务业务结果行。"
                 )
         elif status_value == "completed" and "result.write_committed" in all_events:
-            lead.append("可见执行与写入提交日志与用户返回的 completed/published 状态一致，但当前未直接读取业务结果行字段本身，无法仅凭日志核对保存结果内容是否符合预期。")
-        elif status_value == "accepted" and "task.accepted" in all_events and "result.write_committed" not in all_events:
-            lead.append('publication_state="published" 仅说明发布调用曾获确认，不代表 worker 已领取或完成；需继续对照后续执行与结果行状态。')
+            lead.append("写入提交日志与所报完成状态可以并存，仍须直接核对业务结果行的实际内容。")
+        if response_values.get("publication_state") == "published" and lab:
+            lead.append('发布字段只说明发布调用曾获确认，无法单独证明 worker 已领取或完成任务。')
 
     followup = ["\n\n## 建议核对"]
     if not tasks:

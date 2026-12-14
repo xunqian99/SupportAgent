@@ -133,6 +133,8 @@ async def test_b01_worker_receives_persisted_three_turn_history(session_factory,
             prompts.append(json.loads(prompt))
             return schema.model_validate({"kind": "finish", "answer": "需要重新检查 demo-b。"})
 
+    config = worker.settings().model_copy(update={"support_grounded_answers": False})
+    monkeypatch.setattr(worker, "settings", lambda: config)
     monkeypatch.setattr(worker, "make_sessions", lambda config: session_factory)
     monkeypatch.setattr(worker, "Bailian", lambda config: RecordingProvider())
     result = await asyncio.to_thread(worker.support_run.run, third["run_id"])

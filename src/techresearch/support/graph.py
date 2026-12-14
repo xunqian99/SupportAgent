@@ -14,6 +14,7 @@ from uuid import uuid4
 from langgraph.graph import END, START, StateGraph
 
 from ..providers import StructuredResponseError
+from . import grounded_answer
 from .agent import (
     MAX_RETRIEVAL_DOCUMENTS,
     AgentAction,
@@ -39,7 +40,7 @@ from .diagnostic_mcp import DiagnosticError
 from .errors import StructuredRepairOutcomeUnknown
 from .evidence_coverage import CoverageError, CoveragePolicy, fingerprint
 from .observation_encoding import expand_compose_observations
-from .query_plan import plan, resolve_scheme, select_query
+from .query_plan import MANUAL_GUIDANCE, plan, resolve_scheme, select_query
 from .repeat_guard import repeated_samples
 from .run_metrics import active_metrics
 from .status_query import plan_status, render_status
@@ -152,6 +153,8 @@ class SupportGraphState(TypedDict, total=False):
     status_action: dict | None
     repeat_guard: bool
     sampling_stopped: bool
+    grounded_answers: bool
+    manual_terms: bool
     answer_review: str
     evidence_guidance: bool
     review_observations: list[dict]
@@ -364,9 +367,11 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             # Persist the chosen plan itself. Resumes keep it even if the deployment
             # toggle changes, and old checkpoints use their original unplanned path.
             "query_plan": hint,
+            "manual_terms": planning and not engine.allowed_tools and policy is None,
             "status_action": status_action,
             "repeat_guard": getattr(engine, "repeat_guard", False) and policy is None,
             "sampling_stopped": False,
+            "grounded_answers": getattr(engine, "grounded_answers", False),
             "partial_guidance": getattr(engine, "partial_guidance", False),
             "answer_review": getattr(engine, "answer_review", "off"),
             "evidence_guidance": getattr(engine, "answer_review", "off") != "off",
@@ -400,6 +405,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if response_format is not None and response_format.get("type") != "json_schema":
             response_format = None
         decision_system = SYSTEM if engine.allowed_tools or policy is not None else DOCUMENT_DECISION_SYSTEM
+        if state.get("manual_terms") and not engine.allowed_tools and policy is None:
+            decision_system += MANUAL_GUIDANCE
         if state.get("evidence_guidance") and not engine.allowed_tools and policy is None:
             decision_system += DOCUMENT_PLAN_GUIDANCE
         document_budget = document_retrieval_budget(state["observations"])
@@ -791,7 +798,11 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         compose_system = TASK_COMPOSE_SYSTEM if task_mode else COMPOSE_SYSTEM
         if policy is None and not engine.allowed_tools:
             compose_system = DOCUMENT_COMPOSE_SYSTEM
-        if state.get("evidence_guidance") and not task_mode:
+        grounded = state.get("grounded_answers", False) and not task_mode
+        if grounded:
+            compose_system = (grounded_answer.SYSTEM if engine.allowed_tools or policy is not None
+                              or state.get("provided_evidence") else grounded_answer.DOCUMENT_SYSTEM)
+        elif state.get("evidence_guidance") and not task_mode:
             compose_system += DOCUMENT_GUIDANCE if not engine.allowed_tools and policy is None else DIAGNOSTIC_GUIDANCE
         inputs = dict(
             system=compose_system, question=state["question"], messages=state["messages"],
@@ -814,6 +825,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             "post_budget_document_count": len(actual_document_ids),
         }}
         request = {"request_sha256": built.metadata["request_sha256"]}
+        if grounded:
+            metadata["compose_format"] = request["compose_format"] = grounded_answer.FORMAT_VERSION
         if plan is not None:
             request["compose_format"] = FORMAT_VERSION
             request["render_plan_sha256"] = request_hash({
@@ -830,9 +843,19 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if saved is None:
             async def compose():
                 source = engine.provider.stream_text(compose_system, built.prompt)
+                renderer = grounded_answer.GroundedAnswer(built.prompt, actual_catalog) if grounded else None
                 if plan is not None:
                     source = render_task_answer(source, plan)
-                return await engine.answer_sink.collect(source) if engine.answer_sink is not None else await collect_component(source)
+                elif renderer is not None:
+                    source = renderer.stream(source)
+                result = (await engine.answer_sink.collect(source) if engine.answer_sink is not None
+                          else await collect_component(source))
+                if renderer is not None:
+                    result["supporting_quotes"] = renderer.quotes_for(result["content"])
+                    if renderer.gaps:
+                        result["gaps"] = [*result["gaps"], *renderer.gaps]
+                        result["status"] = "partial"
+                return result
 
             composed = await dispatch("compose", key, request, compose,
                 result_status=lambda result: "failed" if result["status"] == "partial" else "succeeded")
@@ -860,6 +883,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         evidence = catalog()
         valid, gaps = await asyncio.to_thread(evidence.revalidate, state["evidence_catalog"], state["confirmed_context"])
         citations, reference_gaps = evidence.check_answer(state["composed"]["content"], valid)
+        grounded_answer.attach_quotes(citations, state["composed"].get("supporting_quotes", {}))
         mode = state.get("answer_review", "off")
         support = "not_evaluated"
         if mode != "off" and not state.get("status_action"):

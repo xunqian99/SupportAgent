@@ -7,10 +7,13 @@ export type ConfirmedContext = {
   time_range?: { since: string; until: string };
 };
 
+export type SupportingQuote = { quote: string; start: number; end: number };
+
 export type Citation = {
   id?: string;
   title?: string;
   quote?: string;
+  supporting_quotes?: SupportingQuote[];
   page?: number | null;
   start?: number;
   end?: number;

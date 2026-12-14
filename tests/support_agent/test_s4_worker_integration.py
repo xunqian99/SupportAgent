@@ -354,8 +354,8 @@ def formal_run(session_factory, users, real_mcp_process, monkeypatch, provider, 
     from techresearch import worker
 
     owner, _ = users
-    # These tests exercise model branching and the planner's two-attempt budget.
-    config = configuration(owner, support_status_shortcut=False, support_mcp_connections=[{
+    # The scripted branch provider speaks the legacy plain-text protocol.
+    config = configuration(owner, support_status_shortcut=False, support_grounded_answers=False, support_mcp_connections=[{
         "environment_id": "demo", "url": real_mcp_process["url"],
         "token": "wrong-test-only-credential" if wrong_token else real_mcp_process["token"],
     }])
@@ -536,6 +536,7 @@ def test_b03_process_exit_after_real_mcp_observation_resumes_without_second_quer
 
     # Exercise the original model decision before and after the child exits.
     monkeypatch.setenv("SUPPORT_STATUS_SHORTCUT", "false")
+    monkeypatch.setenv("SUPPORT_GROUNDED_ANSWERS", "false")
     owner, _ = users
     config = configuration(owner, support_mcp_connections=[{"environment_id": "demo", "url": real_mcp_process["url"], "token": real_mcp_process["token"]}])
     store = SupportEventStore(session_factory, catalog=EnvironmentCatalog(config.support_environments))

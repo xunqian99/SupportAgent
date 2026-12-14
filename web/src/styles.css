@@ -1639,6 +1639,8 @@ pre {
   gap: 14px;
 }
 .support-citations article {
+  min-width: 0;
+  overflow-wrap: anywhere;
   background: var(--raised);
   border: 1px solid var(--border);
   border-radius: var(--radius-card);
@@ -1667,6 +1669,23 @@ pre {
   line-height: 1.65;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.support-citations .support-quote small {
+  margin: 6px 0 0;
+  font-variant-numeric: tabular-nums;
+}
+.support-citations .support-quote blockquote {
+  border-left: 3px solid var(--accent);
+  margin-top: 4px;
+}
+.support-citations details {
+  margin: 6px 0;
+}
+.support-citations summary {
+  color: var(--accent);
+  cursor: pointer;
+  width: fit-content;
+  padding: 5px 0;
 }
 .support-source-preview pre {
   background: var(--raised);

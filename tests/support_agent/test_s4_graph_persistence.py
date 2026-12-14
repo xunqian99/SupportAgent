@@ -307,6 +307,9 @@ async def test_formal_worker_publishes_accepted_postgres_checkpoint(session_fact
 
     monkeypatch.setattr(worker, "make_sessions", lambda _: session_factory)
     monkeypatch.setattr(worker, "Bailian", lambda _: Model())
+    # The checkpoint acceptance fixture supplies only plain text.
+    config = worker.settings().model_copy(update={"support_grounded_answers": False})
+    monkeypatch.setattr(worker, "settings", lambda: config)
     outcome = await asyncio.to_thread(worker.support_run.run, created["run_id"])
     assert outcome["status"] == "completed"
     with session_factory() as session:
