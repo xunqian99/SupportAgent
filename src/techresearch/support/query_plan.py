@@ -2,6 +2,9 @@
 
 import re
 
+from .context_budget import explicit_task_ids
+from .submitted_evidence import consistent_response
+
 MANUAL_GUIDANCE = (
     "\n查开源组件或客户端的英文手册时，优先用原文的英文术语检索，"
     "例如组件名加二到四个直接相关的命令、选项或小节关键词。保留用户给出的标识符原始拼写。"
@@ -25,8 +28,12 @@ TOOL_GUIDANCE = (
     "核对同任务和操作时点。已有足够证据或无新授权证据可取时，直接用 kind=finish 并填写 answer。"
 )
 
-_SETTING = re.compile(r"(?<![A-Za-z0-9_.-])[a-zA-Z][a-zA-Z0-9]*(?:[_.][a-zA-Z0-9]+){1,6}(?![A-Za-z0-9_.-])")
-_FOLLOWUP = re.compile(r"^(?:那|那么)?(?:它|这个参数|该参数|此配置|该配置|这个配置)(?:的|怎么|如何|是否|能|有|默认|呢|[？?])")
+_SETTING = re.compile(
+    r"(?<![A-Za-z0-9_.-])[a-zA-Z][a-zA-Z0-9]*(?:[_.][a-zA-Z0-9]+){1,6}(?![A-Za-z0-9_.-])"
+)
+_FOLLOWUP = re.compile(
+    r"^(?:那|那么)?(?:它|这个参数|该参数|此配置|该配置|这个配置)(?:的|怎么|如何|是否|能|有|默认|呢|[？?])"
+)
 _COMPARISON = re.compile(
     r"区别|异同|区分|差异|对比|有何不同|有什么不同|不同之处|冲突|矛盾|不一致|相反"
     r"|(?:请|如何|怎样|怎么)比较|^比较.{0,80}(?:和|与|跟|、|两种|两者|二者)"
@@ -35,8 +42,41 @@ _COMPARISON = re.compile(
 )
 
 
+def task_log_hint(state, allowed_tools):
+    """Suggest one already-authorized source. Never create or dispatch an action."""
+    if "get_recent_logs" not in allowed_tools:
+        return ""
+    context = state.get("confirmed_context") or {}
+    window = context.get("time_range") or {}
+    if (
+        not context.get("environment_id")
+        or not isinstance(window, dict)
+        or not window.get("since")
+        or not window.get("until")
+        or any(o.get("tool_name") == "get_recent_logs" for o in state["observations"])
+    ):
+        return ""
+    question = state["question"]
+    if not re.search(r"任务|执行|写入|落库|持久化|领取|超时|耗时|重试|进度|下游|消费", question):
+        return ""
+    if (
+        not consistent_response(state)
+        or len(explicit_task_ids(question, state.get("provided_evidence") or {})) != 1
+    ):
+        return ""
+    return (
+        "\n本轮有唯一任务编号、已确认的查询窗口和日志读取能力，尚未核对任务事件。"
+        "诊断该任务的处理过程时优先用 call_tool 选择 get_recent_logs，"
+        "只查用户范围中已登记的执行服务。arguments 使用确认的 environment_id、service_id "
+        "和 time_range 内原始的 since、until。不把 task_id 放入参数。"
+        "若服务范围不明确，先澄清。手册与聚合状态不能回答该任务处理到了哪一步。"
+    )
+
+
 def _plain_query(text):
-    return len(text) <= 240 and not any(c in text for c in ("\n", "`", "://", "/", "=", "[", "{", "\\"))
+    return len(text) <= 240 and not any(
+        c in text for c in ("\n", "`", "://", "/", "=", "[", "{", "\\")
+    )
 
 
 def resolve_scheme(configured, question, hint, *, has_tools):
@@ -60,7 +100,11 @@ def plan(state, room):
         return None
     if _FOLLOWUP.match(question) and not _SETTING.search(question):
         history = state.get("messages", [])
-        if history and history[-1].get("role") == "user" and history[-1].get("content") == state["question"]:
+        if (
+            history
+            and history[-1].get("role") == "user"
+            and history[-1].get("content") == state["question"]
+        ):
             history = history[:-1]
         for message in reversed(history):
             if message.get("role") != "user":
@@ -106,7 +150,11 @@ def select_query(query, question, hint, observations, budget):
     used = {}
     for item in observations:
         previous = item.get("query")
-        if item.get("kind") != "retrieval" or not isinstance(previous, str) or not _plain_query(previous.strip()):
+        if (
+            item.get("kind") != "retrieval"
+            or not isinstance(previous, str)
+            or not _plain_query(previous.strip())
+        ):
             continue
         keys = set(_SETTING.findall(previous))
         if len(keys) == 1 and keys <= topics.keys():

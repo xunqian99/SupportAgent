@@ -183,7 +183,7 @@ async def test_document_title_is_present_only_as_a_hint_and_never_a_surrogate_fo
     assert sent["citation"]["title"] == "Demo Guide / other_timeout"
     assert result.answer == CLAIM + " [D1]。" and result.status == "partial"
     assert any(
-        e.get("compose_format") == "support-grounded-v3" for k, e in events if k == "context.built"
+        e.get("compose_format") == "support-grounded-v4" for k, e in events if k == "context.built"
     )
     assert result.citations[0]["quote"] == QUOTE
 

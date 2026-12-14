@@ -8,10 +8,17 @@ from datetime import datetime
 from .context_budget import TASK_ID_PATTERN, ContextBuilder, explicit_task_ids
 from .observation_encoding import expand_compose_observations
 from .status_query import worker_control_reading
-from .submitted_evidence import attached_records, valid_time
+from .submitted_evidence import attached_records, consistent_response, valid_time
 from .task_answer import _literal, _user_response_details
 
 _TIMING = re.compile(r"耗时|多长时间|间隔|多久|时长|时间线|延迟|超时|缓慢|排队等待|用时")
+_COMPONENTS = {
+    "get_worker_status": re.compile(r"worker|消费者|工作进程|订阅|控制响应|控制通道", re.I),
+    "get_queue_status": re.compile(r"队列|积压|broker|消息代理", re.I),
+    "check_database_connection": re.compile(r"数据库|postgres|存储|落库|入库", re.I),
+    "get_dependency_status": re.compile(r"下游|依赖"),
+}
+_RETRY = re.compile(r"重试|重发|重新提交|重复执行|幂等|副作用")
 
 
 def _interval(start, end):
@@ -64,7 +71,7 @@ def _user_record(packet, *, include_intervals):
     return "据你提供的响应，" + "，".join(parts) + "。" if parts else None
 
 
-def _sample(entry, row, task_events):
+def _sample(entry, row, task_events, *, scoped=True):
     if not row or any(
         entry.get(k) != row.get(k) for k in ("tool_name", "environment_id", "observed_at")
     ):
@@ -125,7 +132,8 @@ def _sample(entry, row, task_events):
     if tool == "get_queue_status":
         depth = result.get("depth")
         if type(depth) is int and depth >= 0 and result.get("reachable", True) is True:
-            return f"{prefix}深度为 {depth}，这个读数不能确定单条消息的去向"
+            link = "探针可达，" if scoped and result.get("reachable") is True else ""
+            return f"{prefix}{link}深度为 {depth}，这个读数不能确定单条消息的去向"
     if tool == "check_database_connection":
         if result.get("reachable") is True and result.get("read_only") is True:
             return f"{prefix}成功，尚未验证业务写入或结果内容"
@@ -207,7 +215,9 @@ def _linked_events(packet, catalog, observations, *, include_intervals):
 class RuntimeEvidence:
     """Select read-only advice from validated, already displayed observations."""
 
-    def __init__(self, packet, catalog, *, include_attachments=True):
+    def __init__(self, packet, catalog, *, include_attachments=True, scoped=True):
+        if scoped and not consistent_response(packet):
+            packet = {**packet, "provided_evidence": {}}
         observations = expand_compose_observations(packet)
         counts = Counter(item.get("observation_id") for item in observations)
         environment = (packet.get("confirmed_context") or {}).get("environment_id")
@@ -224,7 +234,7 @@ class RuntimeEvidence:
         )
         self.entries = {item["id"]: item for item in catalog}
         self.runtime = {
-            key: _sample(item, rows.get(item["observation_id"]), events.get(key))
+            key: _sample(item, rows.get(item["observation_id"]), events.get(key), scoped=scoped)
             for key, item in self.entries.items()
             if item["kind"] == "runtime"
         }
@@ -250,15 +260,30 @@ class RuntimeEvidence:
         }
         self.response = _user_record(packet, include_intervals=include_attachments)
         if include_attachments:
-            extra = attached_records(packet)
+            extra = attached_records(packet, scoped=scoped)
             if extra:
                 self.response = (self.response or "") + extra
+        # Never select a new target here. The reading must already have passed
+        # the same identity, environment and timestamp checks as a user-visible O.
+        self.requested = [
+            key
+            for key in self.readings
+            if scoped
+            and (pattern := _COMPONENTS.get(self.entries[key]["tool_name"]))
+            and pattern.search(packet["question"])
+        ]
+        self.retry = scoped and _RETRY.search(packet["question"])
         self.needs_check = re.search(
             r"如何|怎样|怎么|核实|核对|排查|判断|区分|对齐|查明|定位|原因|为什么|哪些|怎么办|下一步|确认",
             packet["question"],
         )
 
     def followup(self, shown):
+        if self.retry and (shown or self.response):
+            return (
+                "建议先按原任务编号核对最新业务状态、写入记录和下游副作用，"
+                "再核实幂等键、去重范围及重试策略。只读检查不能代为重试，也无法保证重复执行无副作用。"
+            )
         if not self.needs_check or not shown:
             return None
         tools = {self.entries[key]["tool_name"] for key in shown}

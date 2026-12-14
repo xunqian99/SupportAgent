@@ -3,6 +3,7 @@
 import json
 import re
 
+from . import answer_scope
 from .answer_observations import RuntimeEvidence
 from .citation_format import checked_quotes, reference_ids
 from .passages import passage_span
@@ -11,6 +12,9 @@ from .submitted_evidence import private_values
 FORMAT_VERSION = "support-grounded-v1"
 NUMBERED_FORMAT = "support-grounded-v2"
 SOURCED_FORMAT = "support-grounded-v3"
+SCOPED_FORMAT = "support-grounded-v4"
+WITH_TITLES = (SOURCED_FORMAT, SCOPED_FORMAT)
+WITH_NUMBERS = (NUMBERED_FORMAT, *WITH_TITLES)
 MAX_LINE = 1200
 MAX_RECORDS = 8
 
@@ -315,10 +319,14 @@ def _without_example(item):
 
 
 class GroundedAnswer:
-    def __init__(self, prompt, catalog, *, sourced=True):
+    def __init__(self, prompt, catalog, *, sourced=True, scoped=True):
         packet = json.loads(prompt)
         self.sourced = sourced
-        self.samples = RuntimeEvidence(packet, catalog, include_attachments=sourced)
+        self.scoped = sourced and scoped
+        self.chinese = bool(re.search(r"[\u4e00-\u9fff]", packet["question"]))
+        self.samples = RuntimeEvidence(
+            packet, catalog, include_attachments=sourced, scoped=self.scoped
+        )
         self.entries = self.samples.entries
         self.delivered = {item["id"]: item for item in packet.get("evidence_catalog", [])}
         self.runtime = self.samples.runtime
@@ -328,9 +336,11 @@ class GroundedAnswer:
         self.response = self.samples.response
         self.private = set(private_values(packet)) if sourced else set()
         self.known = _markers(packet["question"])
+        self.mentioned = answer_scope.names(packet["question"])
         self.subjects = set(re.findall(r"[a-zA-Z][a-zA-Z0-9_]{1,60}", packet["question"]))
         if self.response:
             self.known.update(_markers(self.response))
+            self.mentioned.update(answer_scope.names(self.response))
         for entry in catalog:
             if entry["kind"] == "document":
                 self.known.update(_markers(entry["citation"]["quote"]))
@@ -358,7 +368,11 @@ class GroundedAnswer:
 
     def _render_pair(self, selections):
         statement = selections[0][-1]
-        if self._private(statement):
+        if (
+            self._private(statement)
+            or self.scoped
+            and not answer_scope.document_in_scope(statement, chinese=self.chinese)
+        ):
             return None
         witnesses = []
         for key, number, _ in selections:
@@ -366,7 +380,11 @@ class GroundedAnswer:
             if not entry or entry.get("kind") != "document":
                 return None
             witness = _document(entry, number, statement, delivered=self.delivered.get(key))
-            if not witness:
+            if (
+                not witness
+                or self.scoped
+                and not answer_scope.has_source_terms(statement, witness["quote"])
+            ):
                 return None
             witnesses.append((key, witness))
         labels = "".join(f"[{key}]" for key in dict.fromkeys(s[0] for s in selections))
@@ -403,6 +421,8 @@ class GroundedAnswer:
             fragment, *end, statement = parts
             if not isinstance(statement, str):
                 return None
+            if self.scoped and not answer_scope.document_in_scope(statement, chinese=self.chinese):
+                return None
             witness = _document(
                 entry,
                 fragment,
@@ -411,6 +431,8 @@ class GroundedAnswer:
                 delivered=self.delivered.get(key),
             )
             if witness:
+                if self.scoped and not answer_scope.has_source_terms(statement, witness["quote"]):
+                    return None
                 if type(fragment) is int and statement.startswith(
                     ("这些", "它们", "该项", "These ", "This ")
                 ):
@@ -431,6 +453,8 @@ class GroundedAnswer:
         if len(parts) == 1 and isinstance(parts[0], str) and _displayable(parts[0]):
             text = parts[0].rstrip("。")
             if _EXPLANATION.search(text) or not _markers(text).issubset(self.known):
+                return None
+            if self.scoped and not answer_scope.advice_in_scope(text, self.mentioned):
                 return None
             if key == "LIMIT" and _LIMIT.match(text):
                 return f"{text}。"
@@ -482,8 +506,17 @@ class GroundedAnswer:
             item = item[0]
         else:
             text = self._render(item)
+            if self.scoped and not text:
+                shorter = answer_scope.without_limit_reason(
+                    item
+                ) or answer_scope.without_reference_intro(item)
+                if shorter:
+                    self._reject()
+                    item = shorter
+                    text = self._render(item)
             if self.sourced and not text and (shorter := _without_example(item)):
                 self._reject()
+                item = shorter
                 text = self._render(shorter)
         if not text:
             self._reject()
@@ -491,11 +524,16 @@ class GroundedAnswer:
         if text in self.emitted:
             return None
         key = item[0].strip()
+        if self.scoped and text in self.witnesses:
+            self.mentioned.update(answer_scope.names(item[-1]))
         if key in self.readings:
             if self.readings[key] in self.seen_readings:
                 return None
             self.seen_readings.add(self.readings[key])
             self.shown.add(key)
+            if self.scoped:
+                self.mentioned.update(answer_scope.names(self.runtime[key]))
+                self.known.update(_markers(self.runtime[key]))
         if key == "CHECK":
             if self.checks >= 2:
                 self._reject()
@@ -530,11 +568,13 @@ class GroundedAnswer:
                 key=lambda key: (key not in self.samples.linked, key not in self.samples.failed),
             )
         )
+        if self.scoped:
+            choices = dict.fromkeys([*self.samples.linked, *self.samples.requested, *choices])
         if self.response and self.response not in self.emitted:
             yield from self._supplement("USER")
         count = 0
         for key in choices:
-            if len(self.emitted) >= MAX_RECORDS or count >= 2:
+            if len(self.emitted) >= MAX_RECORDS or count >= (3 if self.scoped else 2):
                 break
             if self.readings[key] in self.seen_readings:
                 continue
@@ -588,6 +628,10 @@ class GroundedAnswer:
             if not self.emitted:
                 self._reject()
                 yield EMPTY
+            elif (
+                self.scoped and self.response in self.emitted and not (self.shown or self.witnesses)
+            ):
+                self.gaps.append("本轮只取得了你提供的记录，没有独立核对结果。")
             elif self.sourced and self.emitted == {self.response}:
                 self.gaps.append("本轮仅复述了你提供的记录，没有独立核对结果。")
             elif not self.has_evidence:

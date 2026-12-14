@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from ..providers import structured_chat_messages, text_chat_messages
+from . import answer_scope
 from .agent import validated_retrieval_record
 from .citation_format import mask_historical_references
 from .diagnostic_contracts import TOOL_ARGUMENTS
@@ -641,6 +642,7 @@ class ContextBuilder:
         evidence_context: EvidenceContext | None = None,
         numbered_passages: bool = False,
         include_source_titles: bool = False,
+        scoped_answers: bool = False,
         prioritize_current_task: bool = True,
     ) -> BuiltContext:
         response_format = deepcopy(response_format)
@@ -750,7 +752,7 @@ class ContextBuilder:
                 # Keep the original question next to the requested answer format without
                 # duplicating a long user message or charging it twice.
                 prompt_view["question"] = prompt_view.pop("question")
-                prompt_view["answer_format"] = (
+                prompt_view["answer_format"] = answer_scope.ANSWER_HINT if scoped_answers else (
                     "用中文简短回答，每行一句中文，句末附方括号包裹的实际段落标签、[CHECK] 或 [LIMIT]。"
                     "不要抄录示例、网址或连接目标。最后单独一行 END。"
                 )

@@ -36,30 +36,60 @@ def _record(obj, environment):
     return obj
 
 
+def consistent_response(packet):
+    """Only allow an attached task ID to select evidence in the confirmed scope."""
+    environment = (packet.get("confirmed_context") or {}).get("environment_id")
+    public = packet.get("provided_evidence") or {}
+    if not isinstance(public, dict):
+        return False
+    response = public.get("recorded_http_response") or {}
+    if not isinstance(response, dict):
+        return False
+    for item in (public, response, response.get("body")):
+        if isinstance(item, dict) and item.get("environment_id", environment) != environment:
+            return False
+    return len(explicit_task_ids(packet["question"], public)) <= 1
+
+
 def _same_task(value, task):
     return isinstance(value, str) and value.lower() == task
 
 
-def _task_history(public, task, environment):
+def _active_record(public, task, environment, *, window=None):
     activity = _record(public.get("recorded_worker_active"), environment)
     nodes, stamp = activity.get("active"), activity.get("sampled_at")
-    if (
-        valid_time(stamp)
-        and isinstance(nodes, dict)
-        and any(
-            isinstance(entry, dict)
-            and entry.get("hostname", node) == node
-            and _same_task(entry.get("id"), task)
-            and _record(entry, environment)
-            for node, group in nodes.items()
-            if isinstance(group, list)
-            for entry in group
-        )
+    if not valid_time(stamp):
+        return
+    if window is not None:
+        start, end = window.get("started_at"), window.get("finished_at")
+        if not (
+            valid_time(start)
+            and valid_time(end)
+            and datetime.fromisoformat(start)
+            <= datetime.fromisoformat(stamp)
+            < datetime.fromisoformat(end)
+        ):
+            return
+    if isinstance(nodes, dict) and any(
+        isinstance(entry, dict)
+        and entry.get("hostname", node) == node
+        and _same_task(entry.get("id"), task)
+        and _record(entry, environment)
+        for node, group in nodes.items()
+        if isinstance(group, list)
+        for entry in group
     ):
         yield f"{stamp} 的 Worker active 列表包含该任务，仅反映该时点"
 
+
+def _task_history(public, task, environment, *, scoped):
+    yield from _active_record(public, task, environment)
     recovery = _record(public.get("recorded_prior_recovery_http"), environment)
     original = _record(recovery.get("recorded_original_http_query"), environment)
+    # The caller may wrap an original lookup separately from a new-task lookup,
+    # or attach a direct query. There is no precedence rule between both shapes.
+    if scoped and "recorded_http_response" in recovery:
+        original = {} if "recorded_original_http_query" in recovery else recovery
     response = _record(original.get("recorded_http_response"), environment)
     body = _record(response.get("body"), environment)
     status = body.get("status")
@@ -73,9 +103,15 @@ def _task_history(public, task, environment):
         text = f"恢复后原任务的业务查询为 HTTP {code}，status={status}"
         if "result" in body and body["result"] is None:
             text += "，result=null"
+        if scoped and valid_time(body.get("started_at")):
+            text += f"，started_at={body['started_at']}"
         if valid_time(body.get("finished_at")):
             text += f"，finished_at={body['finished_at']}"
         yield text
+        if scoped:
+            yield from _active_record(recovery, task, environment, window=body)
+            if "recorded_new_task_http_query" in recovery:
+                yield "另一个任务的查询不能证明原任务已恢复或补写"
 
     for source, key, label in (
         (public, "recorded_celery_query", "所附"),
@@ -131,7 +167,23 @@ def _target(value, kind, environment):
     return {"主机": host, "端口": port, "数据库": item["database"], "账户": item["account"]}
 
 
-def _service_history(public, environment):
+def _earlier_connection(probes, key, kind, target, stamp, environment):
+    previous = _record(probes.get(key + "_before"), environment)
+    when = previous.get("sampled_at")
+    if (
+        previous.get("target_kind") != kind
+        or type(previous.get("connected")) is not bool
+        or previous.get("probe_available", True) is not True
+        or not valid_time(when)
+        or datetime.fromisoformat(when) >= datetime.fromisoformat(stamp)
+        or _target(previous.get("registered_target"), kind, environment) != target
+    ):
+        return ""
+    outcome = "连接成功" if previous["connected"] else "连接失败"
+    return f"（同一登记目标在 {when} {outcome}，只代表较早时点）"
+
+
+def _service_history(public, environment, *, scoped, phase=""):
     probes = _record(public.get("recorded_service_native_probes"), environment)
     for kind, noun in (("database", "数据库"), ("broker", "消息代理")):
         seen = {}
@@ -160,6 +212,8 @@ def _service_history(public, environment):
                 == "SupportLabSettings in this actual service container"
             ):
                 label += "（取自该容器的配置）"
+            if scoped:
+                label += _earlier_connection(probes, key, kind, target, stamp, environment)
             if client in seen:
                 # Two competing records cannot silently overwrite one another.
                 seen[client] = None
@@ -175,14 +229,14 @@ def _service_history(public, environment):
             for names, suffix in ((equal, "相同"), (different, "不同"))
             if names
         )
-        yield f"{noun}登记目标的{summary}。{api[1]}，{worker[1]}"
+        yield f"{phase}{noun}登记目标的{summary}。{api[1]}，{worker[1]}"
         if kind == "database":
             yield "连接结果不能代替对业务读取和 Worker 写入的验证"
         else:
             yield "两端连接须分别核实，无法从一端推断另一端"
 
 
-def attached_records(packet):
+def attached_records(packet, *, scoped=True):
     environment = (packet.get("confirmed_context") or {}).get("environment_id")
     public = _record(packet.get("provided_evidence"), environment)
     if not public:
@@ -194,8 +248,12 @@ def attached_records(packet):
         response = _record(public.get("recorded_http_response"), environment)
         body = _record(response.get("body"), environment)
         if _same_task(body.get("id"), task):
-            items.extend(_task_history(public, task, environment))
-    items.extend(_service_history(public, environment))
+            items.extend(_task_history(public, task, environment, scoped=scoped))
+    items.extend(_service_history(public, environment, scoped=scoped))
+    if scoped:
+        recovery = _record(public.get("recorded_prior_recovery_http"), environment)
+        items.extend(_service_history(recovery, environment, scoped=True, phase="恢复后，"))
+        items = list(dict.fromkeys(items))
     return "据你提供的历史记录，" + "。".join(items) + "。" if items else ""
 
 
@@ -203,14 +261,16 @@ def private_values(packet):
     """Do not repeat configuration values or private records as model-authored prose."""
     environment = (packet.get("confirmed_context") or {}).get("environment_id")
     public = _record(packet.get("provided_evidence"), environment)
-    probes = _record(public.get("recorded_service_native_probes"), environment)
-    for key, _, _ in _PROBES:
-        probe = _record(probes.get(key), environment)
-        target = _record(probe.get("registered_target"), environment)
-        for value in (target.get("host"), target.get("account"), probe.get("actual_account")):
-            if isinstance(value, str) and value.strip():
-                yield value.strip().casefold()
     for group in (public, _record(public.get("recorded_prior_recovery_http"), environment)):
+        probes = _record(group.get("recorded_service_native_probes"), environment)
+        for key, _, _ in _PROBES:
+            for name in (key, key + "_before"):
+                probe = _record(probes.get(name), environment)
+                target = _record(probe.get("registered_target"), environment)
+                values = (target.get("host"), target.get("account"), probe.get("actual_account"))
+                for value in values:
+                    if isinstance(value, str) and value.strip():
+                        yield value.strip().casefold()
         rows = group.get("recorded_worker_progress")
         if isinstance(rows, list):
             for row in rows:
