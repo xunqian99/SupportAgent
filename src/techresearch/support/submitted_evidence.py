@@ -239,7 +239,37 @@ def _service_history(public, environment, *, scoped, phase="", earlier_targets=N
             yield "两端连接须分别核实，无法从一端推断另一端"
 
 
-def attached_records(packet, *, scoped=True, earlier_targets=None):
+_HARD_LIMIT = re.compile(
+    r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z) "
+    r"\[\d{4}-\d\d-\d\d \d\d:\d\d:\d\d,\d{3}: ERROR/MainProcess\] "
+    r"Hard time limit \(([1-9][0-9]{0,5})s\) exceeded for "
+    r"[A-Za-z_][A-Za-z0-9_.]{0,159}\[([a-fA-F0-9-]{36})\]"
+)
+
+
+def _native_deadline(public, task, body):
+    """Project only a unique, time-stamped hard limit for the supplied original task."""
+    lines = public.get("recorded_native_worker_error_lines")
+    accepted = body.get("accepted_at")
+    if not isinstance(lines, list) or len(lines) > 100 or not valid_time(accepted):
+        return
+    found = set()
+    for line in lines:
+        if not isinstance(line, str) or len(line) > 512:
+            continue
+        match = _HARD_LIMIT.fullmatch(line)
+        if not match or not _same_task(match[3], task):
+            continue
+        stamp = re.sub(r"(\.\d{6})\d+Z$", r"\1Z", match[1])
+        if valid_time(stamp) and datetime.fromisoformat(stamp) >= datetime.fromisoformat(accepted):
+            found.add((match[1], match[2]))
+    if len(found) == 1:
+        stamp, seconds = found.pop()
+        yield (f"{stamp} 的 Worker 错误日志记录原任务超过 {seconds} 秒硬时间限制，"
+               "应按原始时点对照各阶段，仅凭先后不能确定因果")
+
+
+def attached_records(packet, *, scoped=True, earlier_targets=None, quality=False):
     environment = (packet.get("confirmed_context") or {}).get("environment_id")
     public = _record(packet.get("provided_evidence"), environment)
     if not public:
@@ -252,6 +282,8 @@ def attached_records(packet, *, scoped=True, earlier_targets=None):
         body = _record(response.get("body"), environment)
         if _same_task(body.get("id"), task):
             items.extend(_task_history(public, task, environment, scoped=scoped))
+            if quality and scoped:
+                items.extend(_native_deadline(public, task, body))
     items.extend(
         _service_history(public, environment, scoped=scoped, earlier_targets=earlier_targets)
     )

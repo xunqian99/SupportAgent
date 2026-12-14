@@ -6,7 +6,7 @@ from pathlib import Path
 from celery import Celery
 from sqlalchemy import select
 
-from .config import settings
+from .config import settings, support_chat_settings
 from .providers import Bailian
 from .runtime import Coordinator, execute_research
 from .storage import Outbox, SupportIngestionOutbox, make_sessions, now
@@ -117,7 +117,7 @@ def support_run(run_id: str):
     worker boundary.  Missing credentials or tools become a persisted failed
     run through ``SupportRunRuntime`` instead of a hidden local fallback.
     """
-    current = settings()
+    current = support_chat_settings(settings())
     sessions = make_sessions(current)
     runtime = SupportRunRuntime(sessions, catalog=EnvironmentCatalog(current.support_environments),
         catalog_loader=lambda: EnvironmentCatalog(settings().support_environments))

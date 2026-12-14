@@ -187,7 +187,7 @@ class SupportEvidenceCatalog:
             if observation.get("observation_id") and observation.get("kind") == "retrieval"
             for hit in observation.get("hits", []) if isinstance(hit, dict)
         )
-        gaps, placement, batches = [], [], []
+        gaps, placement, batches, adjacent = [], [], [], []
         documents, runtimes = {}, []
         rejected_documents, ignored_documents, missing_observations = [], [], []
         rejected_runtimes, omitted_runtimes = [], []
@@ -202,7 +202,12 @@ class SupportEvidenceCatalog:
                 continue
             if observation.get("kind") == "retrieval":
                 candidates = []
-                batches.append(candidates)
+                retrieval = observation.get("document_retrieval")
+                if (observation.get("retrieval_strategy") == "adjacent" or
+                        isinstance(retrieval, dict) and retrieval.get("adjacent") is True):
+                    adjacent.append(candidates)
+                else:
+                    batches.append(candidates)
                 for hit_index, hit in enumerate(observation.get("hits", [])):
                     hit_source = {**source, "hit_index": hit_index}
                     if not isinstance(hit, dict) or not isinstance(hit.get("citation"), dict):
@@ -258,6 +263,13 @@ class SupportEvidenceCatalog:
                     seen.add(identity)
                     ranked.append(identity)
             pending = [candidates for candidates in pending if candidates]
+
+        # Context fills only unused space. Keep direct hits first if token sizing trims the tail.
+        for batch in adjacent:
+            for identity in batch:
+                if identity not in seen:
+                    seen.add(identity)
+                    ranked.append(identity)
 
         selected, omitted, document_entries = [], [], []
         for index, identity in enumerate(ranked):

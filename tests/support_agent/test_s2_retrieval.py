@@ -16,6 +16,39 @@ class CharacterCounter:
         return len(text)
 
 
+@pytest.mark.asyncio
+async def test_context_never_crosses_owner_seed_or_current_version(retrieval, session_factory, users):
+    ingestion, service = retrieval
+    owner, other = users
+    raw = b"\n\n".join(b"# Unit %d\n\n" % i + b"queue timeout " * 35 for i in range(10))
+    first = await _ready_version(ingestion, owner, uri="self://neighbors", raw=raw, key="before")
+    provider = FakeProvider()
+    await service.index_version(owner, first.version_id, provider)
+    assert await service.titles(owner) == ["Queue manual"]
+    assert not await service.titles(other)
+    with session_factory() as session:
+        rows = list(session.scalars(select(SupportChunk).where(
+            SupportChunk.version_id == first.version_id).order_by(SupportChunk.ordinal)))
+    assert len(rows) >= 4
+    seed = (first.version_id, rows[1].id)
+    seen = [(first.version_id, rows[2].id), seed, seed]
+    calls = len(provider.embed_calls)
+    hits = await service.neighbors(owner, seen, limit=2)
+    assert [h["chunk_id"] for h in hits] == [rows[3].id, rows[0].id]
+    assert hits[0]["citation"]["quote"] == rows[3].text
+    assert not await service.neighbors(other, [seed], limit=8)
+    assert not await service.neighbors(owner, [("another", seed[1])], limit=8)
+    replacement = await _ready_version(ingestion, owner, uri="self://neighbors",
+                                       raw=raw + b"\n\nRevised", key="after")
+    assert replacement.version_id != first.version_id
+    assert not await service.titles(owner)
+    assert not await service.neighbors(owner, [seed], limit=8)
+    assert len(provider.embed_calls) == calls and not provider.rerank_calls
+    for invalid in (0, 9, True):
+        with pytest.raises(ValueError):
+            await service.neighbors(owner, [seed], limit=invalid)
+
+
 class FakeProvider:
     def __init__(self, *, dimensions=1024):
         self.dimensions = dimensions
@@ -173,6 +206,12 @@ async def test_hybrid_search_filters_owner_and_version_and_returns_citations(ret
     assert all(hit["citation"]["quote"] == hit["text"] for hit in hits)
     assert all(hit["citation"]["start"] < hit["citation"]["end"] for hit in hits)
     assert provider.rerank_calls
+
+    assert not provider.rerank_calls[-1][1][0].startswith("[Queue manual]")
+    planned = await service.search(owner, "socket_timeout", provider, scheme="hybrid_rerank",
+                                   limit=6, include_titles=True)
+    assert provider.rerank_calls[-1][1][0] == "[Queue manual]\n" + planned[0]["text"]
+    assert planned[0]["citation"]["quote"] == planned[0]["text"]
 
     assert await service.search(owner, "socket_timeout", provider, scheme="vector", version_ids=[other_job.version_id]) == []
 

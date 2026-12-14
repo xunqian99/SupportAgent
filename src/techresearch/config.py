@@ -38,6 +38,7 @@ class Settings(BaseSettings):
         "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank"
     )
     chat_model: str = "qwen-plus"
+    support_quality_mode: bool = False
     support_compose_thinking: bool = False
     support_decision_json_schema: bool = False
     support_retrieval_scheme: Literal["hybrid", "hybrid_rerank", "auto"] = "hybrid"
@@ -105,6 +106,20 @@ class Settings(BaseSettings):
                 "diagnostic_mcp": bool(self.support_mcp_connections),
             },
         }
+
+
+def support_chat_settings(config: Settings) -> Settings:
+    """Resolve the opt-in chat preset without mutating shared or indexing settings."""
+    if getattr(config, "support_quality_mode", False) is not True:
+        return config
+    return config.model_copy(update={
+        "chat_model": "qwen4-max",
+        "support_decision_json_schema": True,
+        "support_compose_thinking": True,
+        "support_retrieval_scheme": "hybrid_rerank",
+        "support_query_planning": True,
+        "support_grounded_answers": True,
+    })
 
 
 @lru_cache

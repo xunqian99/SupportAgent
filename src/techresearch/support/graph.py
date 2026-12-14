@@ -14,7 +14,14 @@ from uuid import uuid4
 from langgraph.graph import END, START, StateGraph
 
 from ..providers import StructuredResponseError
-from . import answer_completeness, answer_scope, grounded_answer, query_plan
+from . import (
+    answer_completeness,
+    answer_quality,
+    answer_scope,
+    grounded_answer,
+    query_plan,
+    source_queries,
+)
 from .agent import (
     MAX_RETRIEVAL_DOCUMENTS,
     AgentAction,
@@ -148,6 +155,8 @@ class SupportGraphState(TypedDict, total=False):
     retrieval_profile_sha256: str | None
     retrieval_scheme: str
     query_plan: dict | None
+    source_titles: list[str]
+    source_queries: list[str]
     search_strategy: str
     partial_guidance: bool
     status_action: dict | None
@@ -208,10 +217,22 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
 
     def observation_request(state):
         request = {"action": state["action"]}
+        if state["action"]["kind"] == "finish":
+            request.update(neighbors=neighbor_plan(state),
+                           retrieval_profile_sha256=state["retrieval_profile_sha256"])
         if state["action"]["kind"] == "retrieve" and scheme != "hybrid":
             request.update(scheme=state.get("retrieval_scheme", scheme),
                            retrieval_profile_sha256=state["retrieval_profile_sha256"])
         return request
+
+    def neighbor_plan(state):
+        if (state.get("grounded_format") not in grounded_answer.WITH_QUALITY
+                or not state.get("grounded_answers") or not state.get("manual_terms")
+                or engine.allowed_tools
+                or not callable(getattr(engine.retrieval, "neighbors", None))):
+            return None
+        budget = document_retrieval_budget(state["observations"])
+        return answer_quality.neighbors(state["observations"], budget["remaining_document_slots"])
 
     def cancelled():
         return cancel_event is not None and cancel_event.is_set()
@@ -340,7 +361,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if policy is not None or state["status_action"] != status_plan(state):
             raise ReActError("单项检查的工具或确认范围已变化")
 
-    def load_context(state):
+    async def load_context(state):
         if not state["question"].strip():
             raise ReActError("问题不能为空")
         steps, tools = state.get("max_steps", 12), state.get("max_tool_calls", 20)
@@ -349,6 +370,17 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         hint = plan(state, tools) if planning and not engine.allowed_tools else None
         effective = resolve_scheme(scheme, state["question"], hint, has_tools=bool(engine.allowed_tools))
         policy, coverage_identity = coverage_policy(state)
+        answer_format = grounded_answer.COVERAGE_FORMAT
+        titles = []
+        if getattr(config, "support_quality_mode", False) is True:
+            answer_format = grounded_answer.QUALITY_FORMAT
+            if callable(getattr(engine.retrieval, "titles", None)):
+                answer_format = grounded_answer.PLANNED_FORMAT
+                if (not cancelled() and planning and getattr(engine, "grounded_answers", False)
+                        and effective == "hybrid_rerank" and not engine.allowed_tools
+                        and policy is None and hint is None and tools >= 4 and steps >= 5
+                        and source_queries.standalone(state)):
+                    titles = source_queries.public_titles(await engine.retrieval.titles(engine.owner_id))
         status_action = None
         if (getattr(engine, "status_shortcut", False) and policy is None and engine.allowed_tools
                 and tools > 0 and state.get("provided_evidence") is None):
@@ -368,12 +400,13 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             # Persist the chosen plan itself. Resumes keep it even if the deployment
             # toggle changes, and old checkpoints use their original unplanned path.
             "query_plan": hint,
+            "source_titles": titles, "source_queries": [],
             "manual_terms": planning and not engine.allowed_tools and policy is None,
             "status_action": status_action,
             "repeat_guard": getattr(engine, "repeat_guard", False) and policy is None,
             "sampling_stopped": False,
             "grounded_answers": getattr(engine, "grounded_answers", False),
-            "grounded_format": grounded_answer.COVERAGE_FORMAT,
+            "grounded_format": answer_format,
             "partial_guidance": getattr(engine, "partial_guidance", False),
             "answer_review": getattr(engine, "answer_review", "off"),
             "evidence_guidance": getattr(engine, "answer_review", "off") != "off",
@@ -386,7 +419,58 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             return "finalize"
         if state.get("status_action") and state["observations"]:
             return "compose_stream"
+        if (state.get("action") or {}).get("kind") == "finish":
+            return "compose_stream"
         return "finalize" if state["steps"] >= state["max_steps"] else "decide"
+
+    async def catalog_decision(state, built):
+        step = state["steps"] + 1
+        key = f"decide:{step}"
+        if built is not None:
+            request = {"request_sha256": built.metadata["request_sha256"]}
+            if journal is None:
+                await emit("context.built", built.metadata)
+            else:
+                await asyncio.to_thread(journal.commit, f"context:{step}", request, {},
+                                        [("context.built", built.metadata)])
+        else:
+            request = {"plan": state["source_queries"], "step": step,
+                       "action": source_queries.action(state, state["source_queries"]).model_dump()}
+
+        async def generate():
+            result = await engine.provider.generate(source_queries.SYSTEM, built.prompt, source_queries.QuerySet)
+            return source_queries.validated_queries(source_queries.QuerySet.model_validate(result).queries)
+
+        saved = await asyncio.to_thread(journal.load, key, request) if journal is not None else None
+        if saved is not None:
+            return saved
+        queries = state["source_queries"]
+        if built is not None:
+            try:
+                queries = await dispatch("decide", key, request, generate)
+            except StructuredResponseError:
+                queries = []
+        if queries:
+            action = source_queries.action(state, queries)
+            public = {"kind": action.kind}
+            if action.kind == "retrieve":
+                public.update(query=action.query, document_limit=action.document_limit)
+            event = ("decision", public)
+            update = {"source_queries": queries, "source_titles": [], "steps": step,
+                      "action": action.model_dump(), "search_strategy": "catalog"}
+        else:
+            # Discard the entire expansion. Repair via the normal action protocol,
+            # never echo rejected keywords or feed them to the search adapter.
+            error = {"code": "structured_response_invalid", "failed_step": step,
+                     "failed_request_sha256": request["request_sha256"],
+                     "diagnostics": {"category": "schema_validation",
+                                     "errors": [{"type": "value_error", "path": ["$"]}]}}
+            update = {"source_titles": [], "steps": step, "action": None, "decision_error": error}
+            event = ("decision.structured_error", {"step": step, **request, "diagnostics": error["diagnostics"]})
+        if journal is not None:
+            return await asyncio.to_thread(journal.commit, key, request, update, [event])
+        await emit(*event)
+        return update
 
     async def decide(state):
         if cancelled():
@@ -403,20 +487,31 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         repair = state.get("decision_error") is not None
         step = state["steps"] + 1
         formatter = getattr(engine.provider, "structured_format", None)
+        if (state.get("grounded_format") == grounded_answer.PLANNED_FORMAT and
+                (state.get("source_queries") or (step == 1 and state.get("source_titles")))):
+            if policy is not None or engine.allowed_tools:
+                raise ReActError("检索范围已变化，不能继续目录规划")
+            if state.get("source_queries"):
+                return await catalog_decision(state, None)
+            if built := source_queries.build_request(state, engine.counter, formatter):
+                return await catalog_decision(state, built)
         response_format = formatter(AgentAction) if callable(formatter) else None
         if response_format is not None and response_format.get("type") != "json_schema":
             response_format = None
         decision_system = SYSTEM if engine.allowed_tools or policy is not None else DOCUMENT_DECISION_SYSTEM
         sourced = state.get("grounded_answers") and state.get("grounded_format") in grounded_answer.WITH_TITLES
-        complete = sourced and state.get("grounded_format") == grounded_answer.COVERAGE_FORMAT
+        quality = sourced and state.get("grounded_format") in grounded_answer.WITH_QUALITY
+        complete = sourced and state.get("grounded_format") in grounded_answer.WITH_COVERAGE
         if state.get("manual_terms") and not engine.allowed_tools and policy is None and complete:
-            decision_system += answer_completeness.DOCUMENT_SEARCH
+            decision_system += answer_quality.DOCUMENT_SEARCH if quality else answer_completeness.DOCUMENT_SEARCH
         elif state.get("manual_terms") and not engine.allowed_tools and policy is None:
             decision_system += query_plan.SOURCE_GUIDANCE if sourced else MANUAL_GUIDANCE
         if sourced and engine.allowed_tools and policy is None:
             decision_system += query_plan.TOOL_GUIDANCE
             if complete:
                 decision_system += answer_completeness.diagnostic_search(state, engine.allowed_tools)
+                if quality:
+                    decision_system += answer_quality.DIAGNOSTIC_SEARCH
             if state.get("grounded_format") in grounded_answer.WITH_SCOPE:
                 decision_system += query_plan.task_log_hint(state, engine.allowed_tools)
         if state.get("evidence_guidance") and not engine.allowed_tools and policy is None:
@@ -604,7 +699,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if state["action"]["kind"] == "clarify":
             return "finalize"
         if state["action"]["kind"] == "finish":
-            return "compose_stream"
+            room = state["tool_calls"] < state["max_tool_calls"]
+            return "execute" if room and neighbor_plan(state) else "compose_stream"
         return "execute"
 
     async def execute(state):
@@ -637,15 +733,40 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             if count:
                 return {"stop_reason": "status_outcome_unknown", "tool_calls": count,
                         "gaps": [*state["gaps"], "已登记检查请求，但未保存采样结果。为避免重复请求，未重复采样。"]}
-        if action.kind == "retrieve":
+        if action.kind == "finish":
+            plan = request.get("neighbors")
+            if not plan:
+                raise ReActError("补充检索超出当前范围或预算")
+            async def adjacent():
+                return await engine.retrieval.neighbors(engine.owner_id, **plan)
+
+            hits = await dispatch("retrieve", key, request, adjacent)
+            count += 1
+            retained = hits[:MAX_RETRIEVAL_DOCUMENTS]
+            observation = {
+                "kind": "retrieval", "query": "同一版本的相邻段落", "hits": retained,
+                "retrieval_strategy": "adjacent",
+                "environment_id": confirmed.get("environment_id"),
+                "document_retrieval": {
+                    "requested_limit": plan["limit"], "adapter_limit_keyword": True,
+                    "returned_count": len(hits), "retained_count": len(retained),
+                },
+            }
+            public = {"type": "retrieval.completed", "payload": {
+                "strategy": "adjacent", "scheme": state["retrieval_scheme"],
+                "count": len(hits), "query": observation["query"], "citations": _public_citations(retained),
+            }}
+        elif action.kind == "retrieve":
             search = engine.retrieval.search
             effective = state.get("retrieval_scheme", scheme)
             options = retrieval_search_options(search, action.document_limit, scheme=effective)
             strategy = state.get("search_strategy", "direct")
+            if strategy == "catalog":
+                options["include_titles"] = True
 
             async def retrieve():
                 if (metrics := active_metrics.get()) is not None:
-                    metrics.strategies[strategy] += 1
+                    metrics.strategies[strategy] = metrics.strategies.get(strategy, 0) + 1
                 return await search(engine.owner_id, action.query, engine.provider, **options)
 
             hits = await dispatch("retrieve", key, {**request, "scope": confirmed, **options}, retrieve)
@@ -820,7 +941,11 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         numbered = grounded and answer_format in grounded_answer.WITH_NUMBERS
         if grounded:
             diagnostic = bool(engine.allowed_tools or policy is not None or state.get("provided_evidence"))
-            if answer_format == grounded_answer.COVERAGE_FORMAT:
+            if answer_format == grounded_answer.PLANNED_FORMAT:
+                compose_system = answer_quality.PLANNED_DIAGNOSTIC if diagnostic else answer_quality.PLANNED_DOCUMENT
+            elif answer_format == grounded_answer.QUALITY_FORMAT:
+                compose_system = answer_quality.DIAGNOSTIC if diagnostic else answer_quality.DOCUMENT
+            elif answer_format == grounded_answer.COVERAGE_FORMAT:
                 compose_system = answer_completeness.system(diagnostic)
             elif scoped:
                 compose_system = answer_scope.scoped_system(diagnostic)
@@ -840,7 +965,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             prioritize_current_task=answer_format in grounded_answer.WITH_NUMBERS,
             include_source_titles=sourced,
             scoped_answers=scoped,
-            grouped_passages=grounded and answer_format == grounded_answer.COVERAGE_FORMAT,
+            grouped_passages=grounded and answer_format in grounded_answer.WITH_COVERAGE,
             limits={"max_steps": state["max_steps"], "max_tool_calls": state["max_tool_calls"]},
             evidence_context=policy.prompt_context(coverage["coverage_scope"], state["observations"], None,
                                                     compose=True) if policy is not None else None,
@@ -878,7 +1003,9 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                 renderer = grounded_answer.GroundedAnswer(
                     built.prompt, actual_catalog, sourced=sourced, scoped=scoped,
                     observed=answer_format in grounded_answer.WITH_OBSERVATIONS,
-                    coverage=answer_format == grounded_answer.COVERAGE_FORMAT,
+                    coverage=answer_format in grounded_answer.WITH_COVERAGE,
+                    quality=answer_format in grounded_answer.WITH_QUALITY,
+                    planned=answer_format == grounded_answer.PLANNED_FORMAT,
                 ) if grounded else None
                 if plan is not None:
                     source = render_task_answer(source, plan)

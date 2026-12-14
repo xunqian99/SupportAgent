@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from numbers import Real
 
 import jieba
-from sqlalchemy import String, Text, column, func, select, update, values
+from sqlalchemy import String, Text, column, func, select, tuple_, update, values
 from sqlalchemy.orm import load_only
 
 from ..storage import SupportChunk, SupportSource, SupportSourceVersion
@@ -372,6 +372,47 @@ class SupportRetrievalService:
             },
         }
 
+    async def titles(self, owner_id):
+        """Use the same owner, version and index filters as vector search."""
+        from .source_queries import public_titles
+
+        statement = (
+            self._base_query(owner_id, None, profile=validate_embedding_profile(self.profile))
+            .where(SupportChunk.embedding.is_not(None))
+            .with_only_columns(SupportSource.title)
+            .distinct().order_by(SupportSource.title).limit(96)
+        )
+        with self.sessions() as session:
+            return public_titles(session.scalars(statement))
+
+    async def neighbors(self, owner_id, seeds, *, limit):
+        """Read adjacent chunks of verified current documents without embedding again."""
+        if type(limit) is not int or not 1 <= limit <= 8 or len(seeds) > 16:
+            raise RetrievalError("相邻片段读取超出目录限制")
+        if not seeds:
+            return []
+        profile = validate_embedding_profile(self.profile)
+        base = self._base_query(owner_id, None, profile=profile).where(
+            SupportChunk.embedding.is_not(None)
+        )
+        with self.sessions() as session:
+            session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            indices = session.execute(
+                base.where(tuple_(SupportChunk.version_id, SupportChunk.id).in_(seeds))
+                .with_only_columns(SupportChunk.version_id, SupportChunk.id, SupportChunk.ordinal)
+            ).all()
+            positions = {(v, k): n for v, k, n in indices}
+            targets = neighbor_positions(seeds, positions)
+            if not targets:
+                return []
+            rows = session.execute(
+                base.add_columns(SupportChunk.ordinal)
+                .where(tuple_(SupportChunk.version_id, SupportChunk.ordinal).in_(targets))
+            ).all()
+            by_position = {(version.id, n): (chunk, version, source)
+                           for chunk, version, source, n in rows}
+            return [self._hit(by_position[p]) for p in targets if p in by_position][:limit]
+
     async def _query_vector(self, owner_id, query, provider, profile):
         self._validate_provider_profile(provider, profile)
 
@@ -397,6 +438,7 @@ class SupportRetrievalService:
         scheme: str = "hybrid",
         version_ids: list[str] | None = None,
         limit: int = 8,
+        include_titles: bool = False,
     ) -> list[dict]:
         if not query.strip():
             raise RetrievalError("检索问题不能为空")
@@ -419,7 +461,7 @@ class SupportRetrievalService:
                 profile=profile, query_vector=query_vector,
             )
         if scheme == "hybrid_rerank" and hits:
-            hits = await self._rerank_hits(hits, query, provider)
+            hits = await self._rerank_hits(hits, query, provider, include_titles=include_titles)
         return hits[:limit]
 
     def _candidates_in_session(
@@ -462,12 +504,34 @@ class SupportRetrievalService:
         return [dict(all_hits[key], retrieval_score=score) for key, score in ranked]
 
     @staticmethod
-    async def _rerank_hits(hits, query, provider):
+    async def _rerank_hits(hits, query, provider, *, include_titles=False):
         if provider is None:
             raise RetrievalError("重排序需要真实 reranker 配置")
-        reranked = provider.rerank(query, [hit["text"] for hit in hits])
+        documents = [hit["text"] for hit in hits]
+        if include_titles:
+            from .source_queries import public_title
+
+            for i, hit in enumerate(hits):
+                if title := public_title(hit.get("title")):
+                    documents[i] = f"[{title}]\n{documents[i]}"
+        reranked = provider.rerank(query, documents)
         if hasattr(reranked, "__await__"):
             reranked = await reranked
         if any(index < 0 or index >= len(hits) for index, _ in reranked):
             raise RetrievalError("重排序返回了无效位置")
         return [dict(hits[index], rerank_score=float(score)) for index, score in reranked]
+
+
+def neighbor_positions(seeds, positions):
+    """Prefer continuations, then prior definitions. Never bridge two versions."""
+    seen = {(v, n) for (v, _), n in positions.items()}
+    targets = []
+    for key in seeds:
+        if key not in positions:
+            continue
+        for offset in (1, -1):
+            pos = (key[0], positions[key] + offset)
+            if pos[1] >= 0 and pos not in seen:
+                seen.add(pos)
+                targets.append(pos)
+    return targets

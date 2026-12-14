@@ -3,7 +3,7 @@
 import json
 import re
 
-from . import answer_scope
+from . import answer_quality, answer_scope
 from .answer_observations import RuntimeEvidence
 from .citation_format import checked_quotes, reference_ids
 from .passages import passage_span
@@ -15,7 +15,11 @@ SOURCED_FORMAT = "support-grounded-v3"
 SCOPED_FORMAT = "support-grounded-v4"
 OBSERVED_FORMAT = "support-grounded-v4.1"
 COVERAGE_FORMAT = "support-grounded-v5"
-WITH_OBSERVATIONS = (OBSERVED_FORMAT, COVERAGE_FORMAT)
+QUALITY_FORMAT = "support-grounded-v6"
+PLANNED_FORMAT = "support-grounded-v7"
+WITH_QUALITY = (QUALITY_FORMAT, PLANNED_FORMAT)
+WITH_COVERAGE = (COVERAGE_FORMAT, *WITH_QUALITY)
+WITH_OBSERVATIONS = (OBSERVED_FORMAT, *WITH_COVERAGE)
 WITH_SCOPE = (SCOPED_FORMAT, *WITH_OBSERVATIONS)
 WITH_TITLES = (SOURCED_FORMAT, *WITH_SCOPE)
 WITH_NUMBERS = (NUMBERED_FORMAT, *WITH_TITLES)
@@ -268,7 +272,7 @@ def _section_name(quote, start, missing):
 
 
 def _document(
-    entry, fragment, statement, *, last=None, delivered=None, grouped=False, headers=None
+    entry, fragment, statement, *, last=None, delivered=None, grouped=False, headers=None, planned=False
 ):
     citation = entry["citation"]
     text = citation.get("quote", "")
@@ -294,6 +298,9 @@ def _document(
     a, b = span
     # Named options, identifier spelling, numbers and versions must appear in this very excerpt.
     missing = _markers(statement) - _markers(text[a:b])
+    if planned and missing:
+        # A qualified call in the manual can support its exact short method name.
+        missing -= set(re.findall(r"\b[A-Za-z_]\w*\.([A-Za-z_]\w*)[ \t]*\(", text[a:b]))
     if missing:
         if headers is None or not grouped or type(fragment) is not int or a == 0:
             return None
@@ -352,15 +359,19 @@ def _without_example(item):
 
 
 class GroundedAnswer:
-    def __init__(self, prompt, catalog, *, sourced=True, scoped=True, observed=True, coverage=True):
+    def __init__(self, prompt, catalog, *, sourced=True, scoped=True, observed=True, coverage=True,
+                 quality=False, planned=False):
         packet = json.loads(prompt)
         self.sourced = sourced
         self.scoped = sourced and scoped
         self.observed = self.scoped and observed
         self.coverage = self.observed and coverage
+        self.quality = self.coverage and quality
+        self.planned = self.quality and planned
+        self.question = packet["question"]
         self.chinese = bool(re.search(r"[\u4e00-\u9fff]", packet["question"]))
         self.samples = RuntimeEvidence(
-            packet, catalog, include_attachments=sourced, scoped=self.scoped
+            packet, catalog, include_attachments=sourced, scoped=self.scoped, quality=self.quality
         )
         self.entries = self.samples.entries
         self.delivered = {item["id"]: item for item in packet.get("evidence_catalog", [])}
@@ -373,6 +384,8 @@ class GroundedAnswer:
         self.seen_readings = set()
         self.shown = set()
         self.response = self.samples.response
+        self.diagnostic = self.quality and bool(self.runtime or packet.get("provided_evidence"))
+        self.manual_count = 0
         self.private = set(private_values(packet)) if sourced else set()
         self.known = _markers(packet["question"])
         self.mentioned = answer_scope.names(packet["question"])
@@ -442,10 +455,12 @@ class GroundedAnswer:
             if not entry or entry.get("kind") != "document":
                 return None
             witness = _document(
-                entry, number, statement, delivered=self.delivered.get(key), grouped=self.coverage
+                entry, number, statement, delivered=self.delivered.get(key), grouped=self.coverage,
+                planned=self.planned,
             )
             if (
                 not witness
+                or not self._in_scope(key, statement, witness)
                 or self.scoped
                 and not answer_scope.has_source_terms(statement, witness["quote"])
             ):
@@ -455,6 +470,14 @@ class GroundedAnswer:
         line = f"{statement.rstrip('。')} {labels}。"
         self.witnesses.setdefault(line, witnesses)
         return line
+
+    def _in_scope(self, key, statement, witness):
+        if not self.quality:
+            return True
+        title = self.delivered.get(key, {}).get("citation", {}).get("title")
+        if self.planned and not answer_quality.supported_claim(self.question, statement, title, witness["quote"]):
+            return False
+        return answer_quality.supported_scope(self.question, statement, title, witness["quote"])
 
     def _render(self, item):
         if (
@@ -511,8 +534,11 @@ class GroundedAnswer:
                 delivered=self.delivered.get(key),
                 grouped=self.coverage,
                 headers=headers,
+                planned=self.planned,
             )
             if witness:
+                if not self._in_scope(key, statement, witness):
+                    return None
                 if any(scheme not in witness["quote"] for scheme in schemes):
                     return None
                 if self.scoped and not answer_scope.has_source_terms(statement, witness["quote"]):
@@ -534,12 +560,13 @@ class GroundedAnswer:
                 line = f"{statement.rstrip('。')} [{key}]。"
                 self.witnesses.setdefault(line, [(key, s) for s in [*headers, witness]])
                 return line
-        if (
-            len(parts) == 1
-            and isinstance(parts[0], str)
-            and _displayable(parts[0], uncertain=self.coverage and key == "LIMIT")
-        ):
-            text = parts[0].rstrip("。")
+        if len(parts) == 1 and isinstance(parts[0], str):
+            text = parts[0]
+            if self.quality and key == "LIMIT":
+                text = re.sub(r"^无法(推断|确定|确认|判断)(?:本次|当前)故障的?原因。?$", r"无法\1故障原因", text)
+            if not _displayable(text, uncertain=self.coverage and key == "LIMIT"):
+                return None
+            text = text.rstrip("。")
             check = text
             if (
                 self.observed
@@ -559,6 +586,8 @@ class GroundedAnswer:
                 return f"{text}。"
             text = re.sub(r"^(?:建议|请|可以|可|需要|需|应|应当|请先)\s*", "", text)
             if key == "CHECK" and _CHECK.match(text):
+                if self.quality:
+                    text = re.sub(r"^核对请(?=.)", "", text)
                 if self.coverage:
                     text = re.sub(r"^核对(?:请(?=向|由|从|有)|(?=先确认|按|向|以同一))", "", text)
                 return f"建议{text}。"
@@ -578,6 +607,8 @@ class GroundedAnswer:
         ):
             return False
         key = item[0].strip()
+        if self.diagnostic and key.startswith("D") and self.manual_count >= 2:
+            return True
         pending = self.required - self.seen_readings
         if key == "USER" or self.readings.get(key) in pending:
             return False
@@ -646,6 +677,7 @@ class GroundedAnswer:
         key = item[0].strip()
         if self.scoped and text in self.witnesses:
             self.mentioned.update(answer_scope.names(item[-1]))
+            self.manual_count += 1
         if key in self.readings:
             if self.readings[key] in self.seen_readings:
                 return None

@@ -217,7 +217,7 @@ def _linked_events(packet, catalog, observations, *, include_intervals, event_na
 class RuntimeEvidence:
     """Select read-only advice from validated, already displayed observations."""
 
-    def __init__(self, packet, catalog, *, include_attachments=True, scoped=True):
+    def __init__(self, packet, catalog, *, include_attachments=True, scoped=True, quality=False):
         if scoped and not consistent_response(packet):
             packet = {**packet, "provided_evidence": {}}
         observations = expand_compose_observations(packet)
@@ -276,7 +276,8 @@ class RuntimeEvidence:
         self.earlier_targets = set()
         self.response = _user_record(packet, include_intervals=include_attachments)
         if include_attachments:
-            extra = attached_records(packet, scoped=scoped, earlier_targets=self.earlier_targets)
+            extra = attached_records(packet, scoped=scoped, earlier_targets=self.earlier_targets,
+                                     quality=quality)
             if extra:
                 self.response = (self.response or "") + extra
         # Never select a new target here. The reading must already have passed
