@@ -14,6 +14,7 @@ from .citation_format import mask_historical_references
 from .diagnostic_contracts import TOOL_ARGUMENTS
 from .evidence_coverage import EvidenceContext
 from .observation_encoding import compose_observation_view, expand_compose_observations  # noqa: F401
+from .passages import numbered_entry
 
 MAX_INPUT_TOKENS = 12000
 RULE_VERSION = "support-context-v25"
@@ -205,7 +206,7 @@ class ContextBuilder:
 
     @staticmethod
     def _compact_document_catalog(data):
-        display_fields = ("quote", "title", "uri", "source_version_id", "page")
+        display_fields = ("quote", "passages", "title", "uri", "source_version_id", "page")
         catalog = []
         for entry in data["evidence_catalog"]:
             if entry.get("kind") == "document":
@@ -550,7 +551,7 @@ class ContextBuilder:
                 break
         return covered
 
-    def _observation(self, observation: dict, question: str, *, token_limit=1000) -> dict:
+    def _observation(self, observation: dict, question: str, *, token_limit=1000, task_ids=()) -> dict:
         if self._size(observation) <= token_limit:
             return deepcopy(observation)
         compact = {
@@ -592,9 +593,18 @@ class ContextBuilder:
             candidate = self._log_rows(compact, result, selected)
             if self._size(candidate) <= token_limit:
                 identifiers = set(re.findall(r"[A-Za-z0-9_-]+", question))
-                priority = sorted(range(len(logs)), key=lambda index: (
-                    not (type(logs[index]) is dict and type(logs[index].get("task_id")) is str
-                         and logs[index]["task_id"] in identifiers), index))
+
+                def priority_of(index):
+                    task = logs[index].get("task_id") if type(logs[index]) is dict else None
+                    if not isinstance(task, str):
+                        return 2
+                    # A recovery attachment may contain IDs of other successful tasks.
+                    # Prefer explicit IDs even when those rows occur later in the log.
+                    if task.lower() in task_ids:
+                        return 0
+                    return 1 if task in identifiers else 2
+
+                priority = sorted(range(len(logs)), key=priority_of)
                 for index in priority:
                     trial = self._log_rows(compact, result, [*selected, index])
                     if self._size(trial) <= token_limit:
@@ -629,14 +639,20 @@ class ContextBuilder:
         action_feedback: dict | None = None, response_format: dict | None = None,
         provided_evidence: dict | None = None,
         evidence_context: EvidenceContext | None = None,
+        numbered_passages: bool = False,
+        prioritize_current_task: bool = True,
     ) -> BuiltContext:
         response_format = deepcopy(response_format)
         compose_plan = schema is None and evidence_catalog is not None
+        numbered = {}
         if compose_plan:
             retrieval_ids = {item.get("observation_id") for item in observations if item.get("kind") == "retrieval"}
             if any(entry.get("kind") == "document" and entry.get("observation_id") not in retrieval_ids
                    for entry in evidence_catalog):
                 raise ValueError("compose_document_binding")
+            if numbered_passages:
+                numbered = {entry["id"]: numbered_entry(entry) for entry in evidence_catalog
+                            if entry.get("kind") == "document"}
         data = {
             "question": question, "confirmed_context": deepcopy(confirmed_context), "context_revision": context_revision,
             "messages": [], "history_summary": [], "observations": [], "allowed_tools": allowed_tools,
@@ -724,6 +740,10 @@ class ContextBuilder:
                                 "Aggregate probes cannot confirm delivery or execution."
                             )
             prompt_view = {**data, **self._compose_observation_view(data["observations"])} if compose_plan else data
+            if numbered:
+                prompt_view["evidence_catalog"] = [
+                    numbered.get(entry["id"], entry) for entry in data["evidence_catalog"]
+                ]
             serialized_prompt = canonical_json(prompt_view)
             if schema is None:
                 wire = canonical_json(text_chat_messages(system, serialized_prompt))
@@ -759,7 +779,9 @@ class ContextBuilder:
                 self._trim_provided_history(data["provided_history"])
         budget_originals = [self._compose_retrieval(item, evidence_catalog)
                             if compose_plan and item.get("kind") == "retrieval" else item for item in observations]
-        data["observations"] = [self._observation(item, selection_question) for item in budget_originals]
+        task_ids = explicit_task_ids(question, data.get("provided_evidence", {})) if prioritize_current_task else set()
+        data["observations"] = [self._observation(item, selection_question, task_ids=task_ids)
+                                for item in budget_originals]
         while data["observations"] and observation_size() > 4000:
             self._trim_observation(data["observations"], budget_originals, selection_question)
         while self.counter.count(request()) > MAX_INPUT_TOKENS and len(data["history_summary"]) > 1:

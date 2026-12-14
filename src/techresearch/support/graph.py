@@ -154,6 +154,7 @@ class SupportGraphState(TypedDict, total=False):
     repeat_guard: bool
     sampling_stopped: bool
     grounded_answers: bool
+    grounded_format: str
     manual_terms: bool
     answer_review: str
     evidence_guidance: bool
@@ -372,6 +373,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             "repeat_guard": getattr(engine, "repeat_guard", False) and policy is None,
             "sampling_stopped": False,
             "grounded_answers": getattr(engine, "grounded_answers", False),
+            "grounded_format": grounded_answer.NUMBERED_FORMAT,
             "partial_guidance": getattr(engine, "partial_guidance", False),
             "answer_review": getattr(engine, "answer_review", "off"),
             "evidence_guidance": getattr(engine, "answer_review", "off") != "off",
@@ -431,6 +433,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             action_feedback=state.get("action_feedback"),
             response_format=response_format,
             provided_evidence=state.get("provided_evidence"),
+            prioritize_current_task=state.get("grounded_format") == grounded_answer.NUMBERED_FORMAT,
             evidence_context=evidence_context,
         )
         operation_request = {"request_sha256": built.metadata["request_sha256"]}
@@ -799,9 +802,14 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if policy is None and not engine.allowed_tools:
             compose_system = DOCUMENT_COMPOSE_SYSTEM
         grounded = state.get("grounded_answers", False) and not task_mode
+        answer_format = state.get("grounded_format", grounded_answer.FORMAT_VERSION)
+        numbered = grounded and answer_format == grounded_answer.NUMBERED_FORMAT
         if grounded:
-            compose_system = (grounded_answer.SYSTEM if engine.allowed_tools or policy is not None
-                              or state.get("provided_evidence") else grounded_answer.DOCUMENT_SYSTEM)
+            diagnostic = bool(engine.allowed_tools or policy is not None or state.get("provided_evidence"))
+            if numbered:
+                compose_system = grounded_answer.numbered_system(diagnostic)
+            else:
+                compose_system = grounded_answer.SYSTEM if diagnostic else grounded_answer.DOCUMENT_SYSTEM
         elif state.get("evidence_guidance") and not task_mode:
             compose_system += DOCUMENT_GUIDANCE if not engine.allowed_tools and policy is None else DIAGNOSTIC_GUIDANCE
         inputs = dict(
@@ -809,6 +817,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             confirmed_context=state["confirmed_context"], context_revision=state["context_revision"],
             observations=state["observations"], allowed_tools=[], step=state["steps"],
             provided_evidence=state.get("provided_evidence"),
+            prioritize_current_task=answer_format == grounded_answer.NUMBERED_FORMAT,
             limits={"max_steps": state["max_steps"], "max_tool_calls": state["max_tool_calls"]},
             evidence_context=policy.prompt_context(coverage["coverage_scope"], state["observations"], None,
                                                     compose=True) if policy is not None else None,
@@ -816,7 +825,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         entries, gaps, selection = await asyncio.to_thread(
             catalog().build_with_audit, state["observations"], state["confirmed_context"],
         )
-        built = builder.build_compose(**inputs, evidence_catalog=entries)
+        built = builder.build_compose(**inputs, evidence_catalog=entries, numbered_passages=numbered)
         actual_catalog = built.evidence_catalog
         plan = build_task_answer_plan(built.prompt, actual_catalog, scope) if task_mode else None
         actual_document_ids = [entry["id"] for entry in actual_catalog if entry["kind"] == "document"]
@@ -826,7 +835,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         }}
         request = {"request_sha256": built.metadata["request_sha256"]}
         if grounded:
-            metadata["compose_format"] = request["compose_format"] = grounded_answer.FORMAT_VERSION
+            metadata["compose_format"] = request["compose_format"] = answer_format
         if plan is not None:
             request["compose_format"] = FORMAT_VERSION
             request["render_plan_sha256"] = request_hash({

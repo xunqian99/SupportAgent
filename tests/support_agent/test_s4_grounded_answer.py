@@ -476,7 +476,7 @@ async def test_unknowns_and_negative_conditions_are_not_treated_as_positive_clai
     ],
 )
 async def test_inconsistent_worker_samples_cannot_produce_a_state_statement(overrides):
-    from techresearch.support.grounded_answer import _sample
+    from techresearch.support.answer_observations import _sample
 
     sample = await WorkerProbe().call(None, {})
     entry = {
@@ -587,7 +587,7 @@ async def test_omitted_probes_stay_attributable_without_model_guesses():
 
 
 async def test_worker_service_and_control_tool_have_the_same_evidence_boundary():
-    from techresearch.support.grounded_answer import _sample
+    from techresearch.support.answer_observations import _sample
 
     result = await WorkerProbe().call(None, {})
     service = {
