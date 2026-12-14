@@ -167,7 +167,7 @@ def _event_timeline(events):
     return "、".join(labels)
 
 
-def _linked_events(packet, catalog, observations, *, include_intervals):
+def _linked_events(packet, catalog, observations, *, include_intervals, event_names=None):
     tasks = explicit_task_ids(packet["question"], packet.get("provided_evidence") or {})
     if not tasks:
         return {}
@@ -189,6 +189,8 @@ def _linked_events(packet, catalog, observations, *, include_intervals):
         if type(elapsed) is int and elapsed >= 0:
             label += f"（记录字段 duration_ms 为 {elapsed} ms）"
         records.setdefault(ref, {}).setdefault(task, []).append((event["observed_at"], label))
+        if event_names is not None and len(tasks) == 1:
+            event_names.setdefault(ref, set()).add(event["event"])
         if include_intervals and _TIMING.search(packet["question"]):
             times.setdefault((ref, task), {}).setdefault(event["event"], []).append(
                 event["observed_at"]
@@ -229,8 +231,13 @@ class RuntimeEvidence:
             and item.get("environment_id")
             and (not environment or item["environment_id"] == environment)
         }
+        event_names = {}
         events = _linked_events(
-            packet, catalog, observations, include_intervals=include_attachments
+            packet,
+            catalog,
+            observations,
+            include_intervals=include_attachments,
+            event_names=event_names,
         )
         self.entries = {item["id"]: item for item in catalog}
         self.runtime = {
@@ -241,7 +248,7 @@ class RuntimeEvidence:
         self.failed = {
             key
             for key, item in self.entries.items()
-            if key in self.runtime
+            if self.runtime.get(key)
             and (row := rows.get(item["observation_id"]))
             and (row.get("result") or row.get("result_metadata") or {}).get("status") == "error"
         }
@@ -258,9 +265,18 @@ class RuntimeEvidence:
             for key, text in self.runtime.items()
             if text
         }
+        valid = self.readings.keys() - self.failed
+        self.event_names = {name for key in valid for name in event_names.get(key, ())}
+        depths = {
+            self.readings[key]
+            for key in valid
+            if self.entries[key]["tool_name"] == "get_queue_status"
+        }
+        self.single_depth = len(depths) == 1
+        self.earlier_targets = set()
         self.response = _user_record(packet, include_intervals=include_attachments)
         if include_attachments:
-            extra = attached_records(packet, scoped=scoped)
+            extra = attached_records(packet, scoped=scoped, earlier_targets=self.earlier_targets)
             if extra:
                 self.response = (self.response or "") + extra
         # Never select a new target here. The reading must already have passed
@@ -277,6 +293,34 @@ class RuntimeEvidence:
             r"如何|怎样|怎么|核实|核对|排查|判断|区分|对齐|查明|定位|原因|为什么|哪些|怎么办|下一步|确认",
             packet["question"],
         )
+
+    def contradicts(self, text):
+        """Catch contradictory claims about already verified, single-scope samples."""
+        if re.search(
+            r"(?:时间差|间隔|相差).{0,8}(?:是|为|等于|即|算作)(?:精确)?排队(?:时间|耗时|时长)", text
+        ):
+            return not re.search(r"不能|不等于|并非|无法|未必|不应", text)
+        if not re.search(r"无法|不能|没有|尚未|不清楚|未知", text):
+            return False
+        if re.search(r"仅凭|只凭|另一|其他|不同环境|当前实时|后续|始终|长期|现在|下一次", text):
+            return False
+        if self.single_depth and re.search(
+            r"(?:判断|确认|确定|得知|核实|获知)\s*(?:本次|该|此|目标)?"
+            r"(?:(?:Redis\s*)?消息代理)?队列(?:中|的|积压|具体|当前|有无|消息|是否|存在)*"
+            r"(?:(?:深度|长度)(?!持续|变化|是否|增长|趋势|下降)|未消费消息)",
+            text,
+            re.I,
+        ):
+            return True
+        if self.event_names & {"task.received", "task.started"} and re.search(
+            r"(?:任务|消息).{0,16}是否(?:已经|已)?(?:被)?(?:消费|领取|接收)(?!完|成功)", text
+        ):
+            return True
+        if "broker" in self.earlier_targets and re.search(
+            r"worker.{0,10}退出前.{0,16}(?:相同|一致).{0,6}(?:地址|目标)", text, re.I
+        ):
+            return True
+        return False
 
     def followup(self, shown):
         if self.retry and (shown or self.response):

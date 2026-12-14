@@ -373,7 +373,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             "repeat_guard": getattr(engine, "repeat_guard", False) and policy is None,
             "sampling_stopped": False,
             "grounded_answers": getattr(engine, "grounded_answers", False),
-            "grounded_format": grounded_answer.SCOPED_FORMAT,
+            "grounded_format": grounded_answer.OBSERVED_FORMAT,
             "partial_guidance": getattr(engine, "partial_guidance", False),
             "answer_review": getattr(engine, "answer_review", "off"),
             "evidence_guidance": getattr(engine, "answer_review", "off") != "off",
@@ -412,7 +412,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             decision_system += query_plan.SOURCE_GUIDANCE if sourced else MANUAL_GUIDANCE
         if sourced and engine.allowed_tools and policy is None:
             decision_system += query_plan.TOOL_GUIDANCE
-            if state.get("grounded_format") == grounded_answer.SCOPED_FORMAT:
+            if state.get("grounded_format") in grounded_answer.WITH_SCOPE:
                 decision_system += query_plan.task_log_hint(state, engine.allowed_tools)
         if state.get("evidence_guidance") and not engine.allowed_tools and policy is None:
             decision_system += DOCUMENT_PLAN_GUIDANCE
@@ -808,7 +808,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             compose_system = DOCUMENT_COMPOSE_SYSTEM
         grounded = state.get("grounded_answers", False) and not task_mode
         answer_format = state.get("grounded_format", grounded_answer.FORMAT_VERSION)
-        scoped = grounded and answer_format == grounded_answer.SCOPED_FORMAT
+        scoped = grounded and answer_format in grounded_answer.WITH_SCOPE
         sourced = grounded and answer_format in grounded_answer.WITH_TITLES
         numbered = grounded and answer_format in grounded_answer.WITH_NUMBERS
         if grounded:
@@ -867,6 +867,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                 source = engine.provider.stream_text(compose_system, built.prompt)
                 renderer = grounded_answer.GroundedAnswer(
                     built.prompt, actual_catalog, sourced=sourced, scoped=scoped,
+                    observed=answer_format == grounded_answer.OBSERVED_FORMAT,
                 ) if grounded else None
                 if plan is not None:
                     source = render_task_answer(source, plan)

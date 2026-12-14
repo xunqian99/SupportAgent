@@ -183,7 +183,7 @@ def _earlier_connection(probes, key, kind, target, stamp, environment):
     return f"（同一登记目标在 {when} {outcome}，只代表较早时点）"
 
 
-def _service_history(public, environment, *, scoped, phase=""):
+def _service_history(public, environment, *, scoped, phase="", earlier_targets=None):
     probes = _record(public.get("recorded_service_native_probes"), environment)
     for kind, noun in (("database", "数据库"), ("broker", "消息代理")):
         seen = {}
@@ -212,18 +212,21 @@ def _service_history(public, environment, *, scoped, phase=""):
                 == "SupportLabSettings in this actual service container"
             ):
                 label += "（取自该容器的配置）"
-            if scoped:
-                label += _earlier_connection(probes, key, kind, target, stamp, environment)
+            earlier = (
+                _earlier_connection(probes, key, kind, target, stamp, environment) if scoped else ""
+            )
             if client in seen:
                 # Two competing records cannot silently overwrite one another.
                 seen[client] = None
             else:
-                seen[client] = (target, f"{client} 在 {stamp} {label}")
+                seen[client] = (target, f"{client} 在 {stamp} {label}{earlier}", bool(earlier))
         if not seen.get("API") or not seen.get("Worker"):
             continue
         api, worker = seen["API"], seen["Worker"]
         equal = [k for k, v in api[0].items() if worker[0][k] == v]
         different = [k for k in api[0] if k not in equal]
+        if not different and worker[2] and earlier_targets is not None:
+            earlier_targets.add(kind)
         summary = "，".join(
             "、".join(names) + suffix
             for names, suffix in ((equal, "相同"), (different, "不同"))
@@ -236,7 +239,7 @@ def _service_history(public, environment, *, scoped, phase=""):
             yield "两端连接须分别核实，无法从一端推断另一端"
 
 
-def attached_records(packet, *, scoped=True):
+def attached_records(packet, *, scoped=True, earlier_targets=None):
     environment = (packet.get("confirmed_context") or {}).get("environment_id")
     public = _record(packet.get("provided_evidence"), environment)
     if not public:
@@ -249,7 +252,9 @@ def attached_records(packet, *, scoped=True):
         body = _record(response.get("body"), environment)
         if _same_task(body.get("id"), task):
             items.extend(_task_history(public, task, environment, scoped=scoped))
-    items.extend(_service_history(public, environment, scoped=scoped))
+    items.extend(
+        _service_history(public, environment, scoped=scoped, earlier_targets=earlier_targets)
+    )
     if scoped:
         recovery = _record(public.get("recorded_prior_recovery_http"), environment)
         items.extend(_service_history(recovery, environment, scoped=True, phase="恢复后，"))

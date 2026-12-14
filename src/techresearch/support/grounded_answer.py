@@ -13,7 +13,9 @@ FORMAT_VERSION = "support-grounded-v1"
 NUMBERED_FORMAT = "support-grounded-v2"
 SOURCED_FORMAT = "support-grounded-v3"
 SCOPED_FORMAT = "support-grounded-v4"
-WITH_TITLES = (SOURCED_FORMAT, SCOPED_FORMAT)
+OBSERVED_FORMAT = "support-grounded-v4.1"
+WITH_SCOPE = (SCOPED_FORMAT, OBSERVED_FORMAT)
+WITH_TITLES = (SOURCED_FORMAT, *WITH_SCOPE)
 WITH_NUMBERS = (NUMBERED_FORMAT, *WITH_TITLES)
 MAX_LINE = 1200
 MAX_RECORDS = 8
@@ -319,10 +321,11 @@ def _without_example(item):
 
 
 class GroundedAnswer:
-    def __init__(self, prompt, catalog, *, sourced=True, scoped=True):
+    def __init__(self, prompt, catalog, *, sourced=True, scoped=True, observed=True):
         packet = json.loads(prompt)
         self.sourced = sourced
         self.scoped = sourced and scoped
+        self.observed = self.scoped and observed
         self.chinese = bool(re.search(r"[\u4e00-\u9fff]", packet["question"]))
         self.samples = RuntimeEvidence(
             packet, catalog, include_attachments=sourced, scoped=self.scoped
@@ -331,6 +334,10 @@ class GroundedAnswer:
         self.delivered = {item["id"]: item for item in packet.get("evidence_catalog", [])}
         self.runtime = self.samples.runtime
         self.readings = self.samples.readings
+        linked = dict.fromkeys(
+            self.readings[key] for key in self.samples.linked if key not in self.samples.failed
+        )
+        self.required = set(list(linked)[:2])
         self.seen_readings = set()
         self.shown = set()
         self.response = self.samples.response
@@ -368,6 +375,8 @@ class GroundedAnswer:
 
     def _render_pair(self, selections):
         statement = selections[0][-1]
+        if self.observed and self.samples.contradicts(statement):
+            return None
         if (
             self._private(statement)
             or self.scoped
@@ -416,6 +425,13 @@ class GroundedAnswer:
             return f"{self.runtime[key]} [{key}]。"
         if parts and isinstance(parts[-1], str) and self._private(parts[-1]):
             return None
+        if (
+            self.observed
+            and parts
+            and isinstance(parts[-1], str)
+            and self.samples.contradicts(parts[-1])
+        ):
+            return None
         entry = self.entries.get(key)
         if entry and entry["kind"] == "document" and len(parts) in (2, 3):
             fragment, *end, statement = parts
@@ -452,7 +468,16 @@ class GroundedAnswer:
                 return line
         if len(parts) == 1 and isinstance(parts[0], str) and _displayable(parts[0]):
             text = parts[0].rstrip("。")
-            if _EXPLANATION.search(text) or not _markers(text).issubset(self.known):
+            check = text
+            if (
+                self.observed
+                and key == "LIMIT"
+                and re.fullmatch(
+                    r"(?:无法|不能)仅凭[^，,。]{1,24}(?:确认|判断)(?:该|原)?任务已执行", text
+                )
+            ):
+                check = text[:-3] + "是否已执行"
+            if _EXPLANATION.search(check) or not _markers(text).issubset(self.known):
                 return None
             if self.scoped and not answer_scope.advice_in_scope(text, self.mentioned):
                 return None
@@ -466,6 +491,22 @@ class GroundedAnswer:
     def _reject(self):
         if SKIPPED not in self.gaps:
             self.gaps.append(SKIPPED)
+
+    def _reserve_for_evidence(self, item):
+        """Documents and advice must leave space for verified original records."""
+        if (
+            not self.observed
+            or not isinstance(item, list)
+            or not item
+            or not isinstance(item[0], str)
+        ):
+            return False
+        key = item[0].strip()
+        pending = self.required - self.seen_readings
+        if key == "USER" or self.readings.get(key) in pending:
+            return False
+        reserve = len(pending) + int(bool(self.response) and self.response not in self.emitted)
+        return len(self.emitted) + reserve >= MAX_RECORDS
 
     def _accept(self, raw):
         line = raw.strip()
@@ -501,6 +542,9 @@ class GroundedAnswer:
         ):
             return "".join(self._accept(k) or "" for k in item) or None
         # Pairs are created only by parsing two explicit document labels.
+        if self._reserve_for_evidence(item[0] if isinstance(item, tuple) else item):
+            self._reject()
+            return None
         if isinstance(item, tuple):
             text = self._render_pair(item)
             item = item[0]
