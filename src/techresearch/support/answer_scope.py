@@ -44,8 +44,18 @@ def names(text):
     return {token.casefold() for token in _NAMES.findall(text)}
 
 
-def advice_in_scope(text, mentioned):
+def advice_in_scope(text, mentioned, *, coverage=False):
     """New named settings require an actual fact line first, not a nearby hit."""
+    if coverage:
+        if re.search(r"探针(?:超时|不可用|失败).{0,20}(?:具体)?原因", text):
+            return False
+        # Naming a default queue or asking for a missing default does not
+        # supply its value. Do not exempt a value assignment.
+        text = re.sub(
+            r"默认(?=(?:队列|取值|设置|配置)(?:设置)?(?:$|[，、。]|判断|判定|与|和))",
+            "",
+            text,
+        )
     return (
         not _REASON.search(text)
         and not _UNSOURCED.search(text)

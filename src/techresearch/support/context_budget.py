@@ -643,6 +643,7 @@ class ContextBuilder:
         numbered_passages: bool = False,
         include_source_titles: bool = False,
         scoped_answers: bool = False,
+        grouped_passages: bool = False,
         prioritize_current_task: bool = True,
     ) -> BuiltContext:
         response_format = deepcopy(response_format)
@@ -655,7 +656,7 @@ class ContextBuilder:
                 raise ValueError("compose_document_binding")
             if numbered_passages:
                 titles = retrieval_titles(observations) if include_source_titles else None
-                numbered = {entry["id"]: numbered_entry(entry,titles) for entry in evidence_catalog
+                numbered = {entry["id"]: numbered_entry(entry, titles, grouped=grouped_passages) for entry in evidence_catalog
                             if entry.get("kind") == "document"}
         data = {
             "question": question, "confirmed_context": deepcopy(confirmed_context), "context_revision": context_revision,

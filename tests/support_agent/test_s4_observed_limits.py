@@ -210,7 +210,7 @@ async def test_checkpointed_v4_uses_the_identical_model_prompt_and_previous_rend
         agent.provider.composed[0]["answer_format"] == fresh.provider.composed[0]["answer_format"]
     )
     assert any(
-        v.get("compose_format") == "support-grounded-v4.1"
+        v.get("compose_format") == "support-grounded-v5"
         for k, v in events
         if k == "context.built"
     )

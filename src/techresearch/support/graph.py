@@ -14,7 +14,7 @@ from uuid import uuid4
 from langgraph.graph import END, START, StateGraph
 
 from ..providers import StructuredResponseError
-from . import answer_scope, grounded_answer, query_plan
+from . import answer_completeness, answer_scope, grounded_answer, query_plan
 from .agent import (
     MAX_RETRIEVAL_DOCUMENTS,
     AgentAction,
@@ -373,7 +373,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             "repeat_guard": getattr(engine, "repeat_guard", False) and policy is None,
             "sampling_stopped": False,
             "grounded_answers": getattr(engine, "grounded_answers", False),
-            "grounded_format": grounded_answer.OBSERVED_FORMAT,
+            "grounded_format": grounded_answer.COVERAGE_FORMAT,
             "partial_guidance": getattr(engine, "partial_guidance", False),
             "answer_review": getattr(engine, "answer_review", "off"),
             "evidence_guidance": getattr(engine, "answer_review", "off") != "off",
@@ -408,10 +408,15 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             response_format = None
         decision_system = SYSTEM if engine.allowed_tools or policy is not None else DOCUMENT_DECISION_SYSTEM
         sourced = state.get("grounded_answers") and state.get("grounded_format") in grounded_answer.WITH_TITLES
-        if state.get("manual_terms") and not engine.allowed_tools and policy is None:
+        complete = sourced and state.get("grounded_format") == grounded_answer.COVERAGE_FORMAT
+        if state.get("manual_terms") and not engine.allowed_tools and policy is None and complete:
+            decision_system += answer_completeness.DOCUMENT_SEARCH
+        elif state.get("manual_terms") and not engine.allowed_tools and policy is None:
             decision_system += query_plan.SOURCE_GUIDANCE if sourced else MANUAL_GUIDANCE
         if sourced and engine.allowed_tools and policy is None:
             decision_system += query_plan.TOOL_GUIDANCE
+            if complete:
+                decision_system += answer_completeness.diagnostic_search(state, engine.allowed_tools)
             if state.get("grounded_format") in grounded_answer.WITH_SCOPE:
                 decision_system += query_plan.task_log_hint(state, engine.allowed_tools)
         if state.get("evidence_guidance") and not engine.allowed_tools and policy is None:
@@ -423,6 +428,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                 "\nlimits.query_plan.topics 是由用户提问提取的检索建议。按需逐项查询，"
                 "保留原始参数名，只查尚缺的主题。不得把建议当作事实或工具授权。"
             )
+        if complete:
+            decision_system += answer_completeness.SINGLE
         built = ContextBuilder(engine.counter).build(
             system=decision_system, schema=AgentAction, question=state["question"],
             messages=state["messages"], confirmed_context=state["confirmed_context"],
@@ -813,7 +820,9 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         numbered = grounded and answer_format in grounded_answer.WITH_NUMBERS
         if grounded:
             diagnostic = bool(engine.allowed_tools or policy is not None or state.get("provided_evidence"))
-            if scoped:
+            if answer_format == grounded_answer.COVERAGE_FORMAT:
+                compose_system = answer_completeness.system(diagnostic)
+            elif scoped:
                 compose_system = answer_scope.scoped_system(diagnostic)
             elif sourced:
                 compose_system = grounded_answer.sourced_system(diagnostic)
@@ -831,6 +840,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             prioritize_current_task=answer_format in grounded_answer.WITH_NUMBERS,
             include_source_titles=sourced,
             scoped_answers=scoped,
+            grouped_passages=grounded and answer_format == grounded_answer.COVERAGE_FORMAT,
             limits={"max_steps": state["max_steps"], "max_tool_calls": state["max_tool_calls"]},
             evidence_context=policy.prompt_context(coverage["coverage_scope"], state["observations"], None,
                                                     compose=True) if policy is not None else None,
@@ -867,7 +877,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                 source = engine.provider.stream_text(compose_system, built.prompt)
                 renderer = grounded_answer.GroundedAnswer(
                     built.prompt, actual_catalog, sourced=sourced, scoped=scoped,
-                    observed=answer_format == grounded_answer.OBSERVED_FORMAT,
+                    observed=answer_format in grounded_answer.WITH_OBSERVATIONS,
+                    coverage=answer_format == grounded_answer.COVERAGE_FORMAT,
                 ) if grounded else None
                 if plan is not None:
                     source = render_task_answer(source, plan)

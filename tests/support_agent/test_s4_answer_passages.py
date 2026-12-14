@@ -28,7 +28,7 @@ async def test_numbered_claim_uses_the_actual_prompt_and_preserves_complete_cita
     assert citation["quote"] == QUOTE
     assert citation["supporting_quotes"] == [{"quote": QUOTE, "start": 51, "end": 51 + len(QUOTE)}]
     (meta,) = [v for k, v in events if k == "context.built" and v.get("phase") == "compose"]
-    assert meta["compose_format"] == "support-grounded-v4.1"
+    assert meta["compose_format"] == "support-grounded-v5"
 
 
 async def test_adjacent_paragraphs_keep_the_exact_code_unicode_and_breaks():

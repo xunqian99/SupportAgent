@@ -14,7 +14,9 @@ NUMBERED_FORMAT = "support-grounded-v2"
 SOURCED_FORMAT = "support-grounded-v3"
 SCOPED_FORMAT = "support-grounded-v4"
 OBSERVED_FORMAT = "support-grounded-v4.1"
-WITH_SCOPE = (SCOPED_FORMAT, OBSERVED_FORMAT)
+COVERAGE_FORMAT = "support-grounded-v5"
+WITH_OBSERVATIONS = (OBSERVED_FORMAT, COVERAGE_FORMAT)
+WITH_SCOPE = (SCOPED_FORMAT, *WITH_OBSERVATIONS)
 WITH_TITLES = (SOURCED_FORMAT, *WITH_SCOPE)
 WITH_NUMBERS = (NUMBERED_FORMAT, *WITH_TITLES)
 MAX_LINE = 1200
@@ -218,12 +220,19 @@ def _find_span(text, fragment):
     return match.span() if match else None
 
 
-def _displayable(text):
+def _displayable(text, *, uncertain=False):
+    fact = text
+    if uncertain:
+        fact = re.sub(
+            r"^(无法(?:判断|确定|确认))(?:本次|当前)故障(?=原因(?:[。，,]|$)|由谁)",
+            r"\1故障",
+            text,
+        )
     return (
         0 < len(text) <= 220
         and not _UNSAFE.search(text)
         and not reference_ids(text)
-        and not _FACT.search(text)
+        and not _FACT.search(fact)
         and not re.search(r"[。！？]\s*\S", text)
         and not text.startswith((">", "#", "---"))
     )
@@ -246,7 +255,21 @@ def _anchored_span(text, first, last):
     return left, end
 
 
-def _document(entry, fragment, statement, *, last=None, delivered=None):
+def _section_name(quote, start, missing):
+    """An explicit option heading can name its own subsequent definition."""
+    match = re.match(r"([a-z][a-z0-9]*(?:_[a-z0-9]+)+) [¶#](?=\r?\n)", quote)
+    if not match or missing != {match[1]}:
+        return None
+    if re.search(r"(?m)^[^\r\n]+[ \t][¶#][ \t]*\r?$", quote[match.end() :]):
+        return None
+    if re.search(r"(?m)^\s*[a-zA-Z][a-zA-Z0-9_]*\s*=", quote):
+        return None
+    return {"quote": match[0], "start": start, "end": start + match.end()}
+
+
+def _document(
+    entry, fragment, statement, *, last=None, delivered=None, grouped=False, headers=None
+):
     citation = entry["citation"]
     text = citation.get("quote", "")
     start = citation.get("start")
@@ -259,7 +282,9 @@ def _document(entry, fragment, statement, *, last=None, delivered=None):
     ):
         return None
     if type(fragment) is int:
-        span = passage_span(entry, delivered or {}, fragment, fragment if last is None else last)
+        span = passage_span(
+            entry, delivered or {}, fragment, fragment if last is None else last, grouped=grouped
+        )
     elif isinstance(fragment, str) and (last is None or isinstance(last, str)):
         span = _find_span(text, fragment) if last is None else _anchored_span(text, fragment, last)
     else:
@@ -268,8 +293,14 @@ def _document(entry, fragment, statement, *, last=None, delivered=None):
         return None
     a, b = span
     # Named options, identifier spelling, numbers and versions must appear in this very excerpt.
-    if not _markers(statement).issubset(_markers(text[a:b])):
-        return None
+    missing = _markers(statement) - _markers(text[a:b])
+    if missing:
+        if headers is None or not grouped or type(fragment) is not int or a == 0:
+            return None
+        heading = _section_name(text, start, missing)
+        if not heading:
+            return None
+        headers.append(heading)
     if type(fragment) is int:
         # Uppercase state names and lower-case application flags can describe
         # different objects. A lower-case homonym cannot ground the state.
@@ -321,11 +352,12 @@ def _without_example(item):
 
 
 class GroundedAnswer:
-    def __init__(self, prompt, catalog, *, sourced=True, scoped=True, observed=True):
+    def __init__(self, prompt, catalog, *, sourced=True, scoped=True, observed=True, coverage=True):
         packet = json.loads(prompt)
         self.sourced = sourced
         self.scoped = sourced and scoped
         self.observed = self.scoped and observed
+        self.coverage = self.observed and coverage
         self.chinese = bool(re.search(r"[\u4e00-\u9fff]", packet["question"]))
         self.samples = RuntimeEvidence(
             packet, catalog, include_attachments=sourced, scoped=self.scoped
@@ -373,6 +405,27 @@ class GroundedAnswer:
         text = statement.casefold()
         return any(value in text for value in self.private)
 
+    def _adjacent_definition(self, selections):
+        """Allow an explicitly selected heading and definition in a single chunk."""
+        (key, start, statement), (second, end, _) = selections
+        if not self.coverage or key != second or end != start + 1:
+            return None
+        entry = self.entries.get(key)
+        if not entry or entry["kind"] != "document":
+            return None
+        delivered = self.delivered.get(key, {})
+        span = passage_span(entry, delivered, end, end, grouped=True)
+        if not span:
+            return None
+        # A new named option in the second paragraph could own the value,
+        # so do not assign its default to an earlier heading.
+        following = entry["citation"]["quote"][slice(*span)]
+        if "默认" in statement or any(c.isdigit() for c in statement):
+            settings = {n for n in _TECH.findall(following) if "_" in n or n.startswith("--")}
+            if settings - _markers(statement):
+                return None
+        return self._render([key, start, end, statement])
+
     def _render_pair(self, selections):
         statement = selections[0][-1]
         if self.observed and self.samples.contradicts(statement):
@@ -388,7 +441,9 @@ class GroundedAnswer:
             entry = self.entries.get(key)
             if not entry or entry.get("kind") != "document":
                 return None
-            witness = _document(entry, number, statement, delivered=self.delivered.get(key))
+            witness = _document(
+                entry, number, statement, delivered=self.delivered.get(key), grouped=self.coverage
+            )
             if (
                 not witness
                 or self.scoped
@@ -439,14 +494,27 @@ class GroundedAnswer:
                 return None
             if self.scoped and not answer_scope.document_in_scope(statement, chinese=self.chinese):
                 return None
+            headers = []
+            schemes = []
+            if self.coverage and "://" in statement:
+                schemes = re.findall(r"(?<![a-zA-Z0-9_-])(?:redis|rediss)://", statement)
+                statement = re.sub(
+                    r"(?<![a-zA-Z0-9_-])(redis|rediss)://(?=$|[\s，。、])",
+                    r"\1 协议",
+                    statement,
+                )
             witness = _document(
                 entry,
                 fragment,
                 statement,
                 last=end[0] if end else None,
                 delivered=self.delivered.get(key),
+                grouped=self.coverage,
+                headers=headers,
             )
             if witness:
+                if any(scheme not in witness["quote"] for scheme in schemes):
+                    return None
                 if self.scoped and not answer_scope.has_source_terms(statement, witness["quote"]):
                     return None
                 if type(fragment) is int and statement.startswith(
@@ -464,9 +532,13 @@ class GroundedAnswer:
                             else:
                                 statement = f"关于 {subject}，{statement}"
                 line = f"{statement.rstrip('。')} [{key}]。"
-                self.witnesses.setdefault(line, [(key, witness)])
+                self.witnesses.setdefault(line, [(key, s) for s in [*headers, witness]])
                 return line
-        if len(parts) == 1 and isinstance(parts[0], str) and _displayable(parts[0]):
+        if (
+            len(parts) == 1
+            and isinstance(parts[0], str)
+            and _displayable(parts[0], uncertain=self.coverage and key == "LIMIT")
+        ):
             text = parts[0].rstrip("。")
             check = text
             if (
@@ -479,12 +551,16 @@ class GroundedAnswer:
                 check = text[:-3] + "是否已执行"
             if _EXPLANATION.search(check) or not _markers(text).issubset(self.known):
                 return None
-            if self.scoped and not answer_scope.advice_in_scope(text, self.mentioned):
+            if self.scoped and not answer_scope.advice_in_scope(
+                text, self.mentioned, coverage=self.coverage
+            ):
                 return None
             if key == "LIMIT" and _LIMIT.match(text):
                 return f"{text}。"
             text = re.sub(r"^(?:建议|请|可以|可|需要|需|应|应当|请先)\s*", "", text)
             if key == "CHECK" and _CHECK.match(text):
+                if self.coverage:
+                    text = re.sub(r"^核对(?:请(?=向|由|从|有)|(?=先确认|按|向|以同一))", "", text)
                 return f"建议{text}。"
         return None
 
@@ -546,7 +622,7 @@ class GroundedAnswer:
             self._reject()
             return None
         if isinstance(item, tuple):
-            text = self._render_pair(item)
+            text = self._render_pair(item) or self._adjacent_definition(item)
             item = item[0]
         else:
             text = self._render(item)
