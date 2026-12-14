@@ -14,7 +14,7 @@ from .citation_format import mask_historical_references
 from .diagnostic_contracts import TOOL_ARGUMENTS
 from .evidence_coverage import EvidenceContext
 from .observation_encoding import compose_observation_view, expand_compose_observations  # noqa: F401
-from .passages import numbered_entry
+from .passages import numbered_entry, retrieval_titles
 
 MAX_INPUT_TOKENS = 12000
 RULE_VERSION = "support-context-v25"
@@ -640,6 +640,7 @@ class ContextBuilder:
         provided_evidence: dict | None = None,
         evidence_context: EvidenceContext | None = None,
         numbered_passages: bool = False,
+        include_source_titles: bool = False,
         prioritize_current_task: bool = True,
     ) -> BuiltContext:
         response_format = deepcopy(response_format)
@@ -651,7 +652,8 @@ class ContextBuilder:
                    for entry in evidence_catalog):
                 raise ValueError("compose_document_binding")
             if numbered_passages:
-                numbered = {entry["id"]: numbered_entry(entry) for entry in evidence_catalog
+                titles = retrieval_titles(observations) if include_source_titles else None
+                numbered = {entry["id"]: numbered_entry(entry,titles) for entry in evidence_catalog
                             if entry.get("kind") == "document"}
         data = {
             "question": question, "confirmed_context": deepcopy(confirmed_context), "context_revision": context_revision,
@@ -744,6 +746,14 @@ class ContextBuilder:
                 prompt_view["evidence_catalog"] = [
                     numbered.get(entry["id"], entry) for entry in data["evidence_catalog"]
                 ]
+            if include_source_titles and compose_plan:
+                # Keep the original question next to the requested answer format without
+                # duplicating a long user message or charging it twice.
+                prompt_view["question"] = prompt_view.pop("question")
+                prompt_view["answer_format"] = (
+                    "用中文简短回答，每行一句中文，句末附方括号包裹的实际段落标签、[CHECK] 或 [LIMIT]。"
+                    "不要抄录示例、网址或连接目标。最后单独一行 END。"
+                )
             serialized_prompt = canonical_json(prompt_view)
             if schema is None:
                 wire = canonical_json(text_chat_messages(system, serialized_prompt))

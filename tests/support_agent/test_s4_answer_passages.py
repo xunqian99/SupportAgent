@@ -23,12 +23,12 @@ async def test_numbered_claim_uses_the_actual_prompt_and_preserves_complete_cita
     assert deltas(events) == result.answer
     (packet,) = engine.provider.composed
     sent = packet["evidence_catalog"][0]["citation"]
-    assert sent["passages"] == {"1": QUOTE} and "quote" not in sent
+    assert sent["passages"] == {"D1.1": QUOTE} and "quote" not in sent
     (citation,) = result.citations
     assert citation["quote"] == QUOTE
     assert citation["supporting_quotes"] == [{"quote": QUOTE, "start": 51, "end": 51 + len(QUOTE)}]
     (meta,) = [v for k, v in events if k == "context.built" and v.get("phase") == "compose"]
-    assert meta["compose_format"] == "support-grounded-v2"
+    assert meta["compose_format"] == "support-grounded-v3"
 
 
 async def test_adjacent_paragraphs_keep_the_exact_code_unicode_and_breaks():

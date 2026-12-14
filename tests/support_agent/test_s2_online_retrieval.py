@@ -203,7 +203,7 @@ def test_worker_reuses_vector_but_reranks_and_verifies_each_time(
     # Return the actual top result using the default answer protocol.
     async def select_result(system, prompt):
         entry, = json.loads(prompt)["evidence_catalog"]
-        assert "task_routes" in entry["citation"]["passages"]["1"]
+        assert "task_routes" in entry["citation"]["passages"][entry["id"] + ".1"]
         yield json.dumps([entry["id"], 1, "手册包含 task_routes"]) + "\nEND"
 
     provider.stream_text = select_result

@@ -14,7 +14,7 @@ from uuid import uuid4
 from langgraph.graph import END, START, StateGraph
 
 from ..providers import StructuredResponseError
-from . import grounded_answer
+from . import grounded_answer, query_plan
 from .agent import (
     MAX_RETRIEVAL_DOCUMENTS,
     AgentAction,
@@ -373,7 +373,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             "repeat_guard": getattr(engine, "repeat_guard", False) and policy is None,
             "sampling_stopped": False,
             "grounded_answers": getattr(engine, "grounded_answers", False),
-            "grounded_format": grounded_answer.NUMBERED_FORMAT,
+            "grounded_format": grounded_answer.SOURCED_FORMAT,
             "partial_guidance": getattr(engine, "partial_guidance", False),
             "answer_review": getattr(engine, "answer_review", "off"),
             "evidence_guidance": getattr(engine, "answer_review", "off") != "off",
@@ -407,8 +407,11 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if response_format is not None and response_format.get("type") != "json_schema":
             response_format = None
         decision_system = SYSTEM if engine.allowed_tools or policy is not None else DOCUMENT_DECISION_SYSTEM
+        sourced = state.get("grounded_answers") and state.get("grounded_format") == grounded_answer.SOURCED_FORMAT
         if state.get("manual_terms") and not engine.allowed_tools and policy is None:
-            decision_system += MANUAL_GUIDANCE
+            decision_system += query_plan.SOURCE_GUIDANCE if sourced else MANUAL_GUIDANCE
+        if sourced and engine.allowed_tools and policy is None:
+            decision_system += query_plan.TOOL_GUIDANCE
         if state.get("evidence_guidance") and not engine.allowed_tools and policy is None:
             decision_system += DOCUMENT_PLAN_GUIDANCE
         document_budget = document_retrieval_budget(state["observations"])
@@ -433,7 +436,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             action_feedback=state.get("action_feedback"),
             response_format=response_format,
             provided_evidence=state.get("provided_evidence"),
-            prioritize_current_task=state.get("grounded_format") == grounded_answer.NUMBERED_FORMAT,
+            prioritize_current_task=state.get("grounded_format") in (grounded_answer.NUMBERED_FORMAT, grounded_answer.SOURCED_FORMAT),
             evidence_context=evidence_context,
         )
         operation_request = {"request_sha256": built.metadata["request_sha256"]}
@@ -803,10 +806,13 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             compose_system = DOCUMENT_COMPOSE_SYSTEM
         grounded = state.get("grounded_answers", False) and not task_mode
         answer_format = state.get("grounded_format", grounded_answer.FORMAT_VERSION)
-        numbered = grounded and answer_format == grounded_answer.NUMBERED_FORMAT
+        sourced = grounded and answer_format == grounded_answer.SOURCED_FORMAT
+        numbered = sourced or grounded and answer_format == grounded_answer.NUMBERED_FORMAT
         if grounded:
             diagnostic = bool(engine.allowed_tools or policy is not None or state.get("provided_evidence"))
-            if numbered:
+            if sourced:
+                compose_system = grounded_answer.sourced_system(diagnostic)
+            elif numbered:
                 compose_system = grounded_answer.numbered_system(diagnostic)
             else:
                 compose_system = grounded_answer.SYSTEM if diagnostic else grounded_answer.DOCUMENT_SYSTEM
@@ -817,7 +823,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             confirmed_context=state["confirmed_context"], context_revision=state["context_revision"],
             observations=state["observations"], allowed_tools=[], step=state["steps"],
             provided_evidence=state.get("provided_evidence"),
-            prioritize_current_task=answer_format == grounded_answer.NUMBERED_FORMAT,
+            prioritize_current_task=answer_format in (grounded_answer.NUMBERED_FORMAT,grounded_answer.SOURCED_FORMAT),
+            include_source_titles=sourced,
             limits={"max_steps": state["max_steps"], "max_tool_calls": state["max_tool_calls"]},
             evidence_context=policy.prompt_context(coverage["coverage_scope"], state["observations"], None,
                                                     compose=True) if policy is not None else None,
@@ -852,7 +859,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if saved is None:
             async def compose():
                 source = engine.provider.stream_text(compose_system, built.prompt)
-                renderer = grounded_answer.GroundedAnswer(built.prompt, actual_catalog) if grounded else None
+                renderer = grounded_answer.GroundedAnswer(built.prompt, actual_catalog, sourced=sourced) if grounded else None
                 if plan is not None:
                     source = render_task_answer(source, plan)
                 elif renderer is not None:

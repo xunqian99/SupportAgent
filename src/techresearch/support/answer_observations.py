@@ -8,24 +8,37 @@ from datetime import datetime
 from .context_budget import TASK_ID_PATTERN, ContextBuilder, explicit_task_ids
 from .observation_encoding import expand_compose_observations
 from .status_query import worker_control_reading
+from .submitted_evidence import attached_records, valid_time
 from .task_answer import _literal, _user_response_details
 
-
-def _timestamp(value):
-    if not isinstance(value, str) or not re.fullmatch(
-        r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?(?:Z|[+-]\d\d:\d\d)", value
-    ):
-        return False
-    try:
-        return datetime.fromisoformat(value).utcoffset() is not None
-    except ValueError:
-        return False
+_TIMING = re.compile(r"耗时|多长时间|间隔|多久|时长|时间线|延迟|超时|缓慢|排队等待|用时")
 
 
-def _user_record(packet):
-    _, _, summary = _user_response_details(packet)
+def _interval(start, end):
+    if not valid_time(start) or not valid_time(end):
+        return None
+    duration = datetime.fromisoformat(end) - datetime.fromisoformat(start)
+    if duration.days < 0:
+        return None
+    ms, rest = divmod(duration.microseconds, 1000)
+    ms += (duration.days * 86400 + duration.seconds) * 1000
+    return (f"{ms}.{rest:03d}".rstrip("0").rstrip(".")) + " ms"
+
+
+def _user_record(packet, *, include_intervals):
     response = (packet.get("provided_evidence") or {}).get("recorded_http_response")
     body = response.get("body") if isinstance(response, dict) else None
+    if isinstance(body, dict):
+        # Public status fields are identifiers, not arbitrary strings or links.
+        clean = {
+            k: v
+            for k, v in body.items()
+            if v is None or (isinstance(v, str) and re.fullmatch(r"[a-zA-Z][a-zA-Z0-9_-]{0,63}", v))
+        }
+        response = {**response, "body": clean}
+    _, _, summary = _user_response_details(
+        {"provided_evidence": {"recorded_http_response": response}}
+    )
     identity = body.get("id") if isinstance(body, dict) else None
     parts = [summary] if summary else []
     if isinstance(identity, str) and re.fullmatch(TASK_ID_PATTERN, identity, re.I):
@@ -33,13 +46,21 @@ def _user_record(packet):
         parts.extend(
             f"{name}={body[name]}"
             for name in ("accepted_at", "started_at", "finished_at")
-            if _timestamp(body.get(name))
+            if valid_time(body.get(name))
         )
         parts.extend(
             f"{name}=null"
             for name in ("started_at", "finished_at", "result")
             if name in body and body[name] is None
         )
+        if include_intervals and _TIMING.search(packet["question"]):
+            started = body.get("started_at")
+            if delay := _interval(body.get("accepted_at"), started):
+                parts.append(f"受理到开始相隔 {delay}，不能据此精确计算排队时间")
+            if running := _interval(started, body.get("finished_at")):
+                parts.append(f"开始到结束相隔 {running}")
+            elif valid_time(started):
+                parts.append("缺少可核对的结束时点，无法确认完整执行时长")
     return "据你提供的响应，" + "，".join(parts) + "。" if parts else None
 
 
@@ -49,7 +70,7 @@ def _sample(entry, row, task_events):
     ):
         return None
     stamp = entry.get("observed_at")
-    if not _timestamp(stamp):
+    if not valid_time(stamp):
         return None
     tool = row["tool_name"]
     result = row.get("result") or row.get("result_metadata") or {}
@@ -138,7 +159,7 @@ def _event_timeline(events):
     return "、".join(labels)
 
 
-def _linked_events(packet, catalog, observations):
+def _linked_events(packet, catalog, observations, *, include_intervals):
     tasks = explicit_task_ids(packet["question"], packet.get("provided_evidence") or {})
     if not tasks:
         return {}
@@ -149,8 +170,9 @@ def _linked_events(packet, catalog, observations):
         "evidence_policy": {"task_log_association": {"matched_task_ids": sorted(tasks)}},
     }
     records = {}
+    times = {}
     for task, ref, event in ContextBuilder._task_event_rows(data, strict_window=True):
-        if not _timestamp(event["observed_at"]):
+        if not valid_time(event["observed_at"]):
             continue
         # Only a registered task profile can define the meaning of an event.
         # Its specialized composer handles that case.
@@ -159,11 +181,25 @@ def _linked_events(packet, catalog, observations):
         if type(elapsed) is int and elapsed >= 0:
             label += f"（记录字段 duration_ms 为 {elapsed} ms）"
         records.setdefault(ref, {}).setdefault(task, []).append((event["observed_at"], label))
+        if include_intervals and _TIMING.search(packet["question"]):
+            times.setdefault((ref, task), {}).setdefault(event["event"], []).append(
+                event["observed_at"]
+            )
+
+    def describe(ref, task, events):
+        summary = f"任务 {task} 的可见记录包括 " + _event_timeline(events)
+        stamps = times.get((ref, task), {})
+        starts = stamps.get("downstream.request_started", [])
+        ends = stamps.get("downstream.request_timeout", []) + stamps.get(
+            "downstream.request_completed", []
+        )
+        if len(starts) == len(ends) == 1 and (delta := _interval(starts[0], ends[0])):
+            end = "超时" if "downstream.request_timeout" in stamps else "完成"
+            summary += f"。下游请求开始与{end}事件的时间戳间隔为 {delta}，仅反映这一段"
+        return summary
+
     return {
-        ref: [
-            f"任务 {task} 的可见记录包括 " + _event_timeline(events)
-            for task, events in list(rows.items())[:2]
-        ]
+        ref: [describe(ref, task, events) for task, events in list(rows.items())[:2]]
         for ref, rows in records.items()
     }
 
@@ -171,7 +207,7 @@ def _linked_events(packet, catalog, observations):
 class RuntimeEvidence:
     """Select read-only advice from validated, already displayed observations."""
 
-    def __init__(self, packet, catalog):
+    def __init__(self, packet, catalog, *, include_attachments=True):
         observations = expand_compose_observations(packet)
         counts = Counter(item.get("observation_id") for item in observations)
         environment = (packet.get("confirmed_context") or {}).get("environment_id")
@@ -183,7 +219,9 @@ class RuntimeEvidence:
             and item.get("environment_id")
             and (not environment or item["environment_id"] == environment)
         }
-        events = _linked_events(packet, catalog, observations)
+        events = _linked_events(
+            packet, catalog, observations, include_intervals=include_attachments
+        )
         self.entries = {item["id"]: item for item in catalog}
         self.runtime = {
             key: _sample(item, rows.get(item["observation_id"]), events.get(key))
@@ -210,7 +248,11 @@ class RuntimeEvidence:
             for key, text in self.runtime.items()
             if text
         }
-        self.response = _user_record(packet)
+        self.response = _user_record(packet, include_intervals=include_attachments)
+        if include_attachments:
+            extra = attached_records(packet)
+            if extra:
+                self.response = (self.response or "") + extra
         self.needs_check = re.search(
             r"如何|怎样|怎么|核实|核对|排查|判断|区分|对齐|查明|定位|原因|为什么|哪些|怎么办|下一步|确认",
             packet["question"],

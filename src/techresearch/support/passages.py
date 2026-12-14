@@ -35,7 +35,7 @@ def numbered_passages(text: str) -> dict[str, str]:
     return parts
 
 
-def numbered_entry(entry: dict) -> dict:
+def numbered_entry(entry: dict, titles=None) -> dict:
     """Send one copy of the text. Full source coordinates stay in the server catalog."""
     source = entry["citation"]
     citation = {
@@ -43,8 +43,44 @@ def numbered_entry(entry: dict) -> dict:
         for field in ("source_version_id", "title", "uri", "page")
         if source.get(field) is not None
     }
-    citation["passages"] = numbered_passages(source["quote"])
+    if titles and not citation.get("title"):
+        identity = (
+            entry.get("observation_id"),
+            source.get("source_version_id"),
+            source.get("chunk_id"),
+        )
+        title = titles.get(identity)
+        if title:
+            citation["title"] = title
+    parts = numbered_passages(source["quote"])
+    if titles is not None:
+        parts = {f"{entry['id']}.{key}": value for key, value in parts.items()}
+    citation["passages"] = parts
     return {**entry, "citation": citation}
+
+
+def retrieval_titles(observations):
+    """Display metadata for an exact hit only. Conflicting labels are not used."""
+    titles = {}
+    for row in observations:
+        if row.get("kind") != "retrieval":
+            continue
+        for hit in row.get("hits", []):
+            if not isinstance(hit, dict) or not isinstance(hit.get("title"), str):
+                continue
+            citation = hit.get("citation")
+            if not isinstance(citation, dict):
+                continue
+            title = " ".join(hit["title"].split())[:120]
+            key = (
+                row.get("observation_id"),
+                citation.get("source_version_id"),
+                citation.get("chunk_id"),
+            )
+            if title and all(type(value) is str and value for value in key):
+                if titles.setdefault(key, title) != title:
+                    titles[key] = None
+    return titles
 
 
 def passage_span(entry: dict, delivered: dict, first: int, last: int) -> tuple[int, int] | None:
@@ -62,8 +98,11 @@ def passage_span(entry: dict, delivered: dict, first: int, last: int) -> tuple[i
         return None
     # Object key order may differ after checkpoint serialization. Verify each
     # boundary as well as the whole excerpt before using any selected text.
-    if parts != numbered_passages(citation["quote"]):
-        return None
+    expected = numbered_passages(citation["quote"])
+    if parts != expected:
+        if parts != {f"{entry['id']}.{key}": v for key, v in expected.items()}:
+            return None
+        parts = expected
     start = sum(len(parts[str(n)]) for n in range(1, first))
     end = start + sum(len(parts[str(n)]) for n in range(first, last + 1))
     if len(citation["quote"][start:end].strip()) < 4:
