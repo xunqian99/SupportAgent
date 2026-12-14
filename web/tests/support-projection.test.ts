@@ -137,6 +137,15 @@ describe("B06-B durable message and run projection", () => {
     expect(started.terminal).toBe(false);
   });
 
+  it("回答限制不会从前一次执行泄漏到没有缺口的新终态", () => {
+    const before = snapshot([], { status: "partial", attempt: 1, gaps: ["首次审核中断"] });
+    const started = projectSupportEvent(before, event(21, "run.started", { attempt: 2 }));
+    const result = projectSupportEvent(started.snapshot, event(22, "run.partial", { gaps: [] }));
+    expect(result.snapshot.runs[0].status).toBe("partial");
+    expect(result.snapshot.runs[0].gaps).toBeUndefined();
+    expect(before.runs[0].gaps).toEqual(["首次审核中断"]);
+  });
+
   it("keeps a partial message visible while waiting for the separate timed_out run terminal", () => {
     const partial = projectSupportEvent(snapshot(), event(21, "message.partial", { message_id: "a-current", revision: 4, text: "已经保存的部分正文", citations: [] }));
     expect(partial.terminal).toBe(false);

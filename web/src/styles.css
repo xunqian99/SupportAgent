@@ -1446,6 +1446,25 @@ pre {
   text-align: start;
   overflow-wrap: normal;
 }
+.support-answer-gaps {
+  max-width: 72ch;
+  margin-top: 8px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--warning-ink);
+}
+.support-answer-gaps summary {
+  padding-block: 6px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.support-answer-gaps ul {
+  margin: 0;
+  padding: 8px 12px 8px 28px;
+  background: var(--warning-bg);
+  border-radius: var(--radius-control);
+  overflow-wrap: anywhere;
+}
 .support-message-actions {
   margin-top: 8px;
   display: flex;

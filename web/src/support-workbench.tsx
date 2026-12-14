@@ -108,11 +108,21 @@ async function supportApi<T>(path: string, options: RequestInit = {}): Promise<T
   return response.json() as Promise<T>;
 }
 
+function answerGaps(run?: Run): string[] {
+  if (run?.status !== "partial" || !Array.isArray(run.gaps)) return [];
+  return [...new Set(run.gaps.filter((gap) => typeof gap === "string").map((gap) => gap.trim()).filter(Boolean))];
+}
+
+function hasAnswer(item?: Message): boolean {
+  return item?.role === "assistant" && Boolean(item.content.trim());
+}
+
 function snapshotError(value: Snapshot): string {
   const run = value.runs.at(-1);
   if (!run) return "";
-  if (run.status === "partial" && run.gaps?.length && !value.messages.some((item) => item.run_id === run.id && item.role === "assistant" && item.content)) {
-    return `部分完成：${run.gaps.join("；")}`;
+  const gaps = answerGaps(run);
+  if (gaps.length && !hasAnswer(value.messages.filter((item) => item.run_id === run.id).at(-1))) {
+    return `部分完成：${gaps.join("；")}`;
   }
   if (!run.error || !["failed", "timed_out"].includes(run.status)) return "";
   if (run.error.message?.includes("缺少 DASHSCOPE_API_KEY")) return "模型服务暂不可用，请稍后重试。";
@@ -124,6 +134,7 @@ const MessageRow = memo(function MessageRow({ item, run, onCitations }: {
   run?: Run;
   onCitations: (citations: Citation[]) => void;
 }) {
+  const gaps = answerGaps(run);
   return (
     <article className={`support-message ${item.role}`}>
       <div className="support-message-meta">
@@ -135,6 +146,12 @@ const MessageRow = memo(function MessageRow({ item, run, onCitations }: {
           <AssistantMarkdown content={item.content || "正在生成…"} />
         </Suspense>
         : <p>{item.content}</p>}
+      {gaps.length > 0 && hasAnswer(item) && (
+        <details className="support-answer-gaps">
+          <summary>回答限制（{gaps.length}）</summary>
+          <ul>{gaps.map((gap) => <li key={gap}>{gap}</li>)}</ul>
+        </details>
+      )}
       {item.citations?.length ? (
         <div className="support-message-actions">
           <Button type="default" size="small" icon={<FileSearchOutlined />} aria-label="查看引用"

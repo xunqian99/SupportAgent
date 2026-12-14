@@ -136,6 +136,10 @@ def support_run(run_id: str):
             owner_id=owner_id,
             retrieval_scheme=current.support_retrieval_scheme,
             query_planning=current.support_query_planning,
+            partial_guidance=current.support_partial_guidance,
+            status_shortcut=current.support_status_shortcut,
+            repeat_guard=current.support_repeat_guard,
+            answer_review=current.support_answer_review,
             allowed_tools=tools.allowed_tools,
             persistence=SupportGraphPersistence(sessions, claim),
         )

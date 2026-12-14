@@ -358,7 +358,7 @@ class SupportRunRuntime:
                     payload["question"] = result.question
                 if result.gaps:
                     payload["gaps"] = result.gaps
-                if result.message_id is not None:
+                if result.message_id is not None or result.citations:
                     payload["citations"] = result.citations
                 content = result.question if result.status == "awaiting_input" else result.answer
                 publishing = True

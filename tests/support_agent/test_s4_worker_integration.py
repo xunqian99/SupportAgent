@@ -354,7 +354,8 @@ def formal_run(session_factory, users, real_mcp_process, monkeypatch, provider, 
     from techresearch import worker
 
     owner, _ = users
-    config = configuration(owner, support_mcp_connections=[{
+    # These tests exercise model branching and the planner's two-attempt budget.
+    config = configuration(owner, support_status_shortcut=False, support_mcp_connections=[{
         "environment_id": "demo", "url": real_mcp_process["url"],
         "token": "wrong-test-only-credential" if wrong_token else real_mcp_process["token"],
     }])
@@ -366,6 +367,42 @@ def formal_run(session_factory, users, real_mcp_process, monkeypatch, provider, 
     monkeypatch.setattr(worker, "Bailian", lambda _: provider)
     result = worker.support_run.run(created["run_id"])
     return result, store.events_after(owner, created["run_id"])
+
+
+def test_single_status_http_mcp_and_sql_snapshot_without_model(session_factory, users, real_mcp_process, monkeypatch):
+    from sqlalchemy import select
+
+    from techresearch import worker
+    from techresearch.storage import SupportCallReservation
+
+    owner = users[0]
+    config = configuration(owner, support_status_shortcut=True, support_answer_review="model", support_mcp_connections=[{
+        "environment_id": "demo", "url": real_mcp_process["url"], "token": real_mcp_process["token"],
+    }])
+    store = SupportEventStore(session_factory, catalog=EnvironmentCatalog(config.support_environments))
+    created = store.append_user_message(owner, "单项状态", "API 现在健康吗？", uuid4().hex,
+                                        context_patch={"environment_id": "demo", "service_id": "api"},
+                                        expected_context_revision=0)
+    monkeypatch.setattr(worker, "settings", lambda: config)
+    monkeypatch.setattr(worker, "make_sessions", lambda _: session_factory)
+    monkeypatch.setattr(worker, "Bailian", lambda _: object())
+    run_id = created["run_id"]
+    assert worker.support_run.run(run_id)["status"] == "completed"
+    with session_factory() as session:
+        run = session.get(SupportRun, run_id)
+        assert run.decision_calls == 0 and run.tool_calls == 1
+        assert session.scalars(select(SupportCallReservation.category).where(
+            SupportCallReservation.run_id == run_id)).all() == ["mcp"]
+    events = store.events_after(owner, run_id)
+    assert [event["type"] for event in events][-2:] == ["message.finalized", "run.completed"]
+    assert events[-1]["payload"]["metrics"]["model_calls"] == 0
+    message = store.snapshot(owner, created["conversation_id"])["messages"][-1]
+    assert "API 服务可达 [O1]" in message["content"]
+    assert message["citations"] == events[-2]["payload"]["citations"] == events[-1]["payload"]["citations"]
+    sample = next(event["payload"] for event in events if event["type"] == "observation.recorded")
+    assert message["citations"][0]["observation_id"] == sample["observation_id"]
+    requests = [json.loads(line)["method"] for line in real_mcp_process["requests"].read_text(encoding="utf-8").splitlines()]
+    assert requests.count("tools/call") == 1
 
 
 @pytest.mark.parametrize("reachable", [True, False])
@@ -497,6 +534,8 @@ def test_b03_process_exit_after_real_mcp_observation_resumes_without_second_quer
 
     from .test_s4_graph import Provider
 
+    # Exercise the original model decision before and after the child exits.
+    monkeypatch.setenv("SUPPORT_STATUS_SHORTCUT", "false")
     owner, _ = users
     config = configuration(owner, support_mcp_connections=[{"environment_id": "demo", "url": real_mcp_process["url"], "token": real_mcp_process["token"]}])
     store = SupportEventStore(session_factory, catalog=EnvironmentCatalog(config.support_environments))

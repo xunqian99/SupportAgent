@@ -216,15 +216,25 @@ class SupportReActEngine:
         counter=None,
         persistence=None,
         coverage_metadata=None,
-        retrieval_scheme: Literal["hybrid", "hybrid_rerank"] = "hybrid",
+        retrieval_scheme: Literal["hybrid", "hybrid_rerank", "auto"] = "hybrid",
         query_planning: bool = False,
+        partial_guidance: bool = False,
+        status_shortcut: bool = False,
+        repeat_guard: bool = False,
+        answer_review: Literal["off", "rules", "model"] = "off",
     ):
         self.provider = provider
         self.retrieval = retrieval
-        if retrieval_scheme not in ("hybrid", "hybrid_rerank"):
+        if retrieval_scheme not in ("hybrid", "hybrid_rerank", "auto"):
             raise ReActError("不支持的聊天检索方案")
         self.retrieval_scheme = retrieval_scheme
         self.query_planning = query_planning
+        self.partial_guidance = partial_guidance
+        self.status_shortcut = status_shortcut
+        self.repeat_guard = repeat_guard
+        if answer_review not in ("off", "rules", "model"):
+            raise ReActError("不支持的回答复核方式")
+        self.answer_review = answer_review
         self.tools = tools
         self.owner_id = owner_id
         self.allowed_tools = set(allowed_tools or set())

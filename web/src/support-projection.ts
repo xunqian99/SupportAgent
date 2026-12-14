@@ -160,6 +160,7 @@ export function projectSupportEvent(snapshot: Snapshot, event: SupportRunEvent):
   let messages = snapshot.messages;
   const nextRun: Run = { ...run, last_seq: event.seq };
   delete nextRun.metrics;
+  delete nextRun.gaps;
   let error: string | undefined;
 
   if (event.type === "message.superseded") {
@@ -231,8 +232,6 @@ export function projectSupportEvent(snapshot: Snapshot, event: SupportRunEvent):
     if (terminalStatus === "partial" && Array.isArray(payload.gaps)) {
       const gaps = payload.gaps.filter((item): item is string => typeof item === "string" && item.length > 0);
       if (gaps.length > 0) nextRun.gaps = gaps;
-    } else {
-      delete nextRun.gaps;
     }
   }
   if (typeof payload.tool_calls === "number" && Number.isSafeInteger(payload.tool_calls) && payload.tool_calls >= 0) {

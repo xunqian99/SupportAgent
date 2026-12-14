@@ -4,12 +4,36 @@ import re
 
 _SETTING = re.compile(r"(?<![A-Za-z0-9_.-])[a-zA-Z][a-zA-Z0-9]*(?:[_.][a-zA-Z0-9]+){1,6}(?![A-Za-z0-9_.-])")
 _FOLLOWUP = re.compile(r"^(?:那|那么)?(?:它|这个参数|该参数|此配置|该配置|这个配置)(?:的|怎么|如何|是否|能|有|默认|呢|[？?])")
+_COMPARISON = re.compile(
+    r"区别|异同|区分|差异|对比|有何不同|有什么不同|不同之处|冲突|矛盾|不一致|相反"
+    r"|(?:请|如何|怎样|怎么)比较|^比较.{0,80}(?:和|与|跟|、|两种|两者|二者)"
+    r"|\b(?:compare|comparison|versus|vs|differences?|conflicts?|contradictory)\b",
+    re.IGNORECASE,
+)
+
+
+def _plain_query(text):
+    return len(text) <= 240 and not any(c in text for c in ("\n", "`", "://", "/", "=", "[", "{", "\\"))
+
+
+def resolve_scheme(configured, question, hint, *, has_tools):
+    """Resolve the online policy before retrieval, without an extra candidate search."""
+    if configured != "auto":
+        return configured
+    if has_tools:
+        return "hybrid"
+    if hint and hint["mode"] == "split":
+        return "hybrid_rerank"
+    if _COMPARISON.search(question):
+        return "hybrid_rerank"
+    if _plain_query(question) and len(set(_SETTING.findall(question))) > 1:
+        return "hybrid_rerank"
+    return "hybrid"
 
 
 def plan(state, room):
     question = state["question"].strip()
-    if (not question or len(question) > 240 or room < 1
-            or any(c in question for c in ("\n", "`", "://", "/", "=", "[", "{", "\\"))):
+    if not question or room < 1 or not _plain_query(question):
         return None
     if _FOLLOWUP.match(question) and not _SETTING.search(question):
         history = state.get("messages", [])
@@ -38,22 +62,44 @@ def plan(state, room):
 
 
 def select_query(query, question, hint, observations, budget):
-    """Suggest a focused query and a default limit for a split action."""
-    if not hint or (query.strip() != question.strip() and query.strip() not in hint["topics"]):
+    """Match the model's wording to planned settings and reserve room for pending topics."""
+    if not hint:
         return query, "direct", None
-    topics = hint["topics"]
-    used = {
-        item["query"].strip() for item in observations
-        if item.get("kind") == "retrieval" and isinstance(item.get("query"), str)
-    }
-    pending = [topic for topic in topics if topic not in used]
-    if query.strip() not in topics:
-        query = pending[0] if pending else topics[-1]
-    limit = None
-    if hint["mode"] == "split" and pending:
-        # Recalculate from distinct evidence after every search. Fewer or
-        # duplicate hits leave more room for the next topic.
-        share = max(1, budget["remaining_document_slots"] // len(pending))
-        if share < budget["default_per_query_limit"]:
-            limit = share
-    return query, hint["mode"], limit
+    if hint["mode"] == "rewrite":
+        if query.strip() == question.strip():
+            return hint["topics"][0], "rewrite", None
+        if query.strip() in hint["topics"]:
+            return query, "rewrite", None
+
+    # Each planned topic has exactly one setting. Only match whole names, and
+    # never drop an unfamiliar setting to force a query into the plan.
+    topics = {name: topic for topic in hint["topics"] for name in _SETTING.findall(topic)}
+    names = set(_SETTING.findall(query)) if _plain_query(query.strip()) else set()
+    if not names or not names <= topics.keys():
+        return query, "direct", None
+    if hint["mode"] == "rewrite":
+        return query, "rewrite", None
+
+    used = {}
+    for item in observations:
+        previous = item.get("query")
+        if item.get("kind") != "retrieval" or not isinstance(previous, str) or not _plain_query(previous.strip()):
+            continue
+        keys = set(_SETTING.findall(previous))
+        if len(keys) == 1 and keys <= topics.keys():
+            used[keys.pop()] = previous
+
+    pending = topics.keys() - used.keys()
+    if len(names) > 1:
+        selected = next((name for name in topics if name in names and name in pending), None)
+        if selected is None:
+            # Hand the original wording back to the graph's duplicate guard.
+            return next(used[name] for name in reversed(topics) if name in names), "split", None
+        query = topics[selected]
+    else:
+        # A specific follow-on search can target a previously seen setting.
+        # Reserve slots for all untouched settings even in that case.
+        pending.update(names)
+
+    share = max(1, budget["remaining_document_slots"] // len(pending))
+    return query, "split", share if share < budget["default_per_query_limit"] else None

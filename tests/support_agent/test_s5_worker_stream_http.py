@@ -128,7 +128,8 @@ def http_case(session_factory, users, real_mcp_process, monkeypatch, support_wor
         session.add(SessionToken(token_hash=hashlib.sha256(token.encode()).hexdigest(), user_id=owner, expires_at=now()+timedelta(hours=1)))
     state = {"requests":[],"release":threading.Event(),"first_sent":threading.Event(),"closed":threading.Event(),"disconnect":False}
     with tcp_server(supplier_app(state)) as provider_url:
-        config = configuration(owner, dashscope_api_key="test-b04-http-only", model_base_url=provider_url+"/v1", data_dir=str(tmp_path),
+        # Force the supplier's streaming path for interruption and lease tests.
+        config = configuration(owner, support_status_shortcut=False, dashscope_api_key="test-b04-http-only", model_base_url=provider_url+"/v1", data_dir=str(tmp_path),
             langfuse_public_key="", langfuse_secret_key="", support_mcp_connections=[{"environment_id":"demo","url":real_mcp_process["url"],"token":real_mcp_process["token"]}])
         monkeypatch.setattr(worker,"settings",lambda:config)
         monkeypatch.setattr(worker,"make_sessions",lambda _:session_factory)

@@ -5,6 +5,7 @@ state only, never clients, credentials or private model reasoning.
 """
 
 import asyncio
+import json
 from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Any, TypedDict
@@ -23,13 +24,25 @@ from .agent import (
     retrieval_search_options,
 )
 from .answer import COMPOSE_SYSTEM, SupportEvidenceCatalog
+from .answer_review import (
+    DIAGNOSTIC_GUIDANCE,
+    DOCUMENT_GUIDANCE,
+    DOCUMENT_PLAN_GUIDANCE,
+    model_review,
+    review_packet,
+    rule_gaps,
+)
 from .checkpoints import request_hash
+from .citation_format import reference_ids
 from .context_budget import ContextBuilder, bounded_observation, explicit_task_ids
 from .diagnostic_mcp import DiagnosticError
 from .errors import StructuredRepairOutcomeUnknown
 from .evidence_coverage import CoverageError, CoveragePolicy, fingerprint
-from .query_plan import plan, select_query
+from .observation_encoding import expand_compose_observations
+from .query_plan import plan, resolve_scheme, select_query
+from .repeat_guard import repeated_samples
 from .run_metrics import active_metrics
+from .status_query import plan_status, render_status
 from .task_answer import (
     FORMAT_VERSION,
     TASK_COMPOSE_SYSTEM,
@@ -132,13 +145,35 @@ class SupportGraphState(TypedDict, total=False):
     citations: list[dict]
     result: dict[str, Any]
     retrieval_profile_sha256: str | None
+    retrieval_scheme: str
     query_plan: dict | None
     search_strategy: str
+    partial_guidance: bool
+    status_action: dict | None
+    repeat_guard: bool
+    sampling_stopped: bool
+    answer_review: str
+    evidence_guidance: bool
+    review_observations: list[dict]
     coverage_policy_sha256: str
     coverage_scope: dict | None
     coverage_feedback: dict | None
     coverage_feedback_used: bool
     coverage_abort: bool
+
+
+def planning_summary(reason, observations, has_environment):
+    explanations = {
+        "step_limit": "已达到本轮决策步数上限",
+        "repeated_retrieval": "重复检索没有取得新的资料",
+        "structured_response_invalid": "下一步操作未通过格式校验",
+    }
+    searches = sum(item.get("kind") == "retrieval" for item in observations)
+    probes = sum(item.get("kind") == "tool" for item in observations)
+    progress = f"已记录 {searches} 次资料检索、{probes} 次只读检查。" if searches or probes else "尚未取得可用记录。"
+    suggestion = ("请提供要核对的任务编号、发生时间或原始报错，再针对一项现象追问。"
+                  if probes or has_environment else "请指定一个配置项、组件版本或手册章节，再缩小范围提问。")
+    return f"{progress}{explanations[reason]}，目前无法给出可靠结论。{suggestion}"
 
 
 def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_event=None, journal=None):
@@ -147,23 +182,31 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
     planning = getattr(engine, "query_planning", False)
     config = getattr(getattr(engine, "provider", None), "config", None)
     fields = ("embedding_model", "embedding_dimensions", "model_base_url")
-    if scheme == "hybrid_rerank":
+    if scheme in ("hybrid_rerank", "auto"):
         fields += ("rerank_model", "rerank_url")
     retrieval_config = {"scheme": scheme, **{name: getattr(config, name, None) for name in fields}}
-    retrieval_profile = request_hash(retrieval_config)
+
+    def retrieval_profile(effective):
+        if scheme == "auto":
+            return request_hash({**retrieval_config, "policy": "auto-v1", "effective": effective})
+        return request_hash(retrieval_config)
 
     def check_retrieval_profile(state):
         saved = state.get("retrieval_profile_sha256")
+        effective = state.get("retrieval_scheme", scheme)
+        if effective not in ("hybrid", "hybrid_rerank") or (scheme != "auto" and effective != scheme):
+            raise ReActError("检索方案无效，不能继续当前运行")
         # Older runs have no profile and always used hybrid.
         if saved is None and scheme == "hybrid":
             return
-        if saved != retrieval_profile:
+        if saved != retrieval_profile(effective):
             raise ReActError("检索配置已变化，不能继续当前运行")
 
     def observation_request(state):
         request = {"action": state["action"]}
-        if state["action"]["kind"] == "retrieve" and scheme == "hybrid_rerank":
-            request.update(scheme=scheme, retrieval_profile_sha256=retrieval_profile)
+        if state["action"]["kind"] == "retrieve" and scheme != "hybrid":
+            request.update(scheme=state.get("retrieval_scheme", scheme),
+                           retrieval_profile_sha256=state["retrieval_profile_sha256"])
         return request
 
     def cancelled():
@@ -283,13 +326,29 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             return {**update, **await coverage_feedback(current, policy, "coverage_missing", report=report)}
         return {**update, "gaps": list(dict.fromkeys([*state["gaps"], *policy.gaps(report)]))}
 
+    def status_plan(state):
+        return plan_status(state["question"], state.get("confirmed_context", {}),
+                           engine.allowed_tools, getattr(engine.tools, "schemas", {}))
+
+    def check_status_plan(state):
+        # A checkpoint fixes the route, never the permission to run it.
+        policy, _ = coverage_policy(state)
+        if policy is not None or state["status_action"] != status_plan(state):
+            raise ReActError("单项检查的工具或确认范围已变化")
+
     def load_context(state):
         if not state["question"].strip():
             raise ReActError("问题不能为空")
         steps, tools = state.get("max_steps", 12), state.get("max_tool_calls", 20)
         if not 1 <= steps <= 12 or not 0 <= tools <= 20:
             raise ReActError("预算超出允许上限")
-        _, coverage_identity = coverage_policy(state)
+        hint = plan(state, tools) if planning and not engine.allowed_tools else None
+        effective = resolve_scheme(scheme, state["question"], hint, has_tools=bool(engine.allowed_tools))
+        policy, coverage_identity = coverage_policy(state)
+        status_action = None
+        if (getattr(engine, "status_shortcut", False) and policy is None and engine.allowed_tools
+                and tools > 0 and state.get("provided_evidence") is None):
+            status_action = status_plan(state)
         return {
             "messages": deepcopy(state.get("messages", [])),
             "provided_evidence": deepcopy(state.get("provided_evidence")),
@@ -301,21 +360,33 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             "pending_observation": None, "pending_event": None,
             "decision_error": None, "repair_used": False,
             "action_feedback": None, "repeat_feedback_used": False,
-            "retrieval_profile_sha256": retrieval_profile,
+            "retrieval_scheme": effective, "retrieval_profile_sha256": retrieval_profile(effective),
             # Persist the chosen plan itself. Resumes keep it even if the deployment
             # toggle changes, and old checkpoints use their original unplanned path.
-            "query_plan": plan(state, tools) if planning and not engine.allowed_tools else None,
+            "query_plan": hint,
+            "status_action": status_action,
+            "repeat_guard": getattr(engine, "repeat_guard", False) and policy is None,
+            "sampling_stopped": False,
+            "partial_guidance": getattr(engine, "partial_guidance", False),
+            "answer_review": getattr(engine, "answer_review", "off"),
+            "evidence_guidance": getattr(engine, "answer_review", "off") != "off",
             "coverage_policy_sha256": coverage_identity, "coverage_scope": None,
             "coverage_feedback": None, "coverage_feedback_used": False, "coverage_abort": False,
         }
 
     def next_decision(state):
-        return "finalize" if cancelled() or state["steps"] >= state["max_steps"] else "decide"
+        if cancelled() or state.get("stop_reason"):
+            return "finalize"
+        if state.get("status_action") and state["observations"]:
+            return "compose_stream"
+        return "finalize" if state["steps"] >= state["max_steps"] else "decide"
 
     async def decide(state):
         if cancelled():
             return {"stop_reason": "cancelled"}
         check_retrieval_profile(state)
+        if state.get("status_action"):
+            return {"action": state["status_action"]}
         if engine.counter is None:
             engine.counter = QwenSizingCounter.from_directory(DEFAULT_RESOURCE_DIR)
         policy, _ = coverage_policy(state)
@@ -329,6 +400,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if response_format is not None and response_format.get("type") != "json_schema":
             response_format = None
         decision_system = SYSTEM if engine.allowed_tools or policy is not None else DOCUMENT_DECISION_SYSTEM
+        if state.get("evidence_guidance") and not engine.allowed_tools and policy is None:
+            decision_system += DOCUMENT_PLAN_GUIDANCE
         document_budget = document_retrieval_budget(state["observations"])
         hint = state.get("query_plan")
         if hint:
@@ -414,7 +487,10 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                 action.query, state["question"], hint, state["observations"], document_budget,
             )
             if saved is None:
-                action = action.model_copy(update={"query": query, "document_limit": action.document_limit or limit})
+                requested = action.document_limit
+                if strategy == "split" and limit is not None:
+                    requested = min(requested, limit) if requested is not None else limit
+                action = action.model_copy(update={"query": query, "document_limit": requested})
         public = {"kind": action.kind}
         for kind, name in (("retrieve", "query"), ("call_tool", "tool_name"), ("clarify", "question")):
             if action.kind == kind:
@@ -436,6 +512,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if state.get("stop_reason") or state.get("decision_error") is not None:
             return {}
         action = AgentAction.model_validate(state["action"])
+        if state.get("status_action"):
+            check_status_plan(state)
         coverage = await validate_coverage(state, action)
         if coverage.get("coverage_feedback") is not None or coverage.get("coverage_abort"):
             return coverage
@@ -457,6 +535,18 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                 }
             if state["tool_calls"] >= state["max_tool_calls"]:
                 return {**coverage, "stop_reason": "tool_budget", "gaps": [*state["gaps"], "达到工具调用上限"]}
+            if action.kind == "call_tool" and state.get("repeat_guard") and not state.get("status_action"):
+                samples = repeated_samples(state["question"], action, state["observations"], state["confirmed_context"])
+                if samples:
+                    feedback = {"code": "repeated_sample", "failed_step": state["steps"],
+                                "tool_name": action.tool_name, "observation_ids": samples}
+                    if journal is None:
+                        await emit("decision.rejected", feedback)
+                    else:
+                        await asyncio.to_thread(journal.commit, f"decision.rejected:{state['steps']}",
+                                                feedback, {}, [("decision.rejected", feedback)])
+                    return {**coverage, "sampling_stopped": True, "action_feedback": None,
+                            "gaps": [*state["gaps"], "同一检查已两次返回相同结果，已停止重复采样，仅依据已保存的证据回答。"]}
             repeated = next((observation for observation in state["observations"] if (
                 observation.get("kind") == "retrieval"
                 and isinstance(observation.get("query"), str)
@@ -483,7 +573,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             return "finalize"
         if state.get("decision_error") is not None:
             return "decide"
-        if state.get("coverage_abort"):
+        if state.get("coverage_abort") or state.get("sampling_stopped"):
             return "compose_stream"
         if state.get("coverage_feedback") is not None:
             return "decide"
@@ -500,6 +590,10 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             return {"stop_reason": "cancelled"}
         check_retrieval_profile(state)
         action = AgentAction.model_validate(state["action"])
+        if state.get("status_action"):
+            check_status_plan(state)
+            if state["action"] != state["status_action"]:
+                raise ReActError("单项检查动作不一致")
         if action.kind == "call_tool" and action.tool_name not in engine.allowed_tools:
             raise ReActError("只允许登记的只读工具")
         confirmed = state["confirmed_context"]
@@ -514,9 +608,17 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                 if saved["observation"].get("kind") == "action_error":
                     restored.update(action_feedback=saved["event"]["payload"], repeat_feedback_used=True)
                 return restored
+        if state.get("status_action") and engine.dispatcher is not None:
+            # A crash may leave a committed dispatch permit without an observation.
+            # No other tool can have run on this single-read route.
+            count = (await engine.dispatcher.snapshot())["tool_calls"]
+            if count:
+                return {"stop_reason": "status_outcome_unknown", "tool_calls": count,
+                        "gaps": [*state["gaps"], "已登记检查请求，但未保存采样结果。为避免重复请求，未重复采样。"]}
         if action.kind == "retrieve":
             search = engine.retrieval.search
-            options = retrieval_search_options(search, action.document_limit, scheme=scheme)
+            effective = state.get("retrieval_scheme", scheme)
+            options = retrieval_search_options(search, action.document_limit, scheme=effective)
             strategy = state.get("search_strategy", "direct")
 
             async def retrieve():
@@ -539,11 +641,13 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             }
             public = {"type": "retrieval.completed", "payload": {
                 "strategy": strategy,
-                "scheme": scheme, "count": len(hits), "query": action.query, "citations": _public_citations(retained),
+                "scheme": effective, "count": len(hits), "query": action.query, "citations": _public_citations(retained),
             }}
         else:
             if hasattr(engine.tools, "call_bounded"):
                 remaining = state["max_tool_calls"] - count
+                if state.get("status_action"):
+                    remaining = min(1, remaining)
                 if getattr(engine.tools, "handles_call_budget", False):
                     try:
                         result = await engine.tools.call_bounded(action.tool_name, action.arguments or {},
@@ -596,7 +700,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
 
     async def persist_observation(state):
         if cancelled() or state.get("stop_reason"):
-            return {"stop_reason": "cancelled", "pending_observation": None, "pending_event": None}
+            return {"stop_reason": state.get("stop_reason") or "cancelled",
+                    "pending_observation": None, "pending_event": None}
         check_retrieval_profile(state)
         observation = state["pending_observation"]
         public = state["pending_event"]
@@ -654,6 +759,19 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if cancelled():
             return {"stop_reason": "cancelled"}
         check_retrieval_profile(state)
+        if state.get("status_action"):
+            check_status_plan(state)
+            evidence = catalog()
+            context = state["confirmed_context"]
+            entries, gaps = await asyncio.to_thread(evidence.build, state["observations"], context)
+            valid, invalid = await asyncio.to_thread(evidence.revalidate, entries, context)
+            text, missing = render_status(state["observations"][0], valid[0] if valid else None)
+            gaps = list(dict.fromkeys([*state["gaps"], *gaps, *invalid, *missing]))
+            return {
+                "composed": {"content": text, "status": "partial" if gaps else "completed",
+                             "message_id": None, "gaps": gaps},
+                "evidence_catalog": valid, "gaps": gaps,
+            }
         if not callable(getattr(engine.provider, "stream_text", None)):
             raise ReActError("供应商未配置回答流接口")
         if engine.counter is None:
@@ -673,6 +791,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         compose_system = TASK_COMPOSE_SYSTEM if task_mode else COMPOSE_SYSTEM
         if policy is None and not engine.allowed_tools:
             compose_system = DOCUMENT_COMPOSE_SYSTEM
+        if state.get("evidence_guidance") and not task_mode:
+            compose_system += DOCUMENT_GUIDANCE if not engine.allowed_tools and policy is None else DIAGNOSTIC_GUIDANCE
         inputs = dict(
             system=compose_system, question=state["question"], messages=state["messages"],
             confirmed_context=state["confirmed_context"], context_revision=state["context_revision"],
@@ -720,8 +840,16 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                 composed = await asyncio.to_thread(journal.commit, key, request, composed, [])
         else:
             composed = saved
+        review_observations = []
+        if state.get("answer_review", "off") != "off" and any(row["kind"] == "runtime" for row in actual_catalog):
+            referenced = set(reference_ids(composed["content"]))
+            selected = {entry["observation_id"] for entry in actual_catalog
+                        if entry["kind"] == "runtime" and entry["id"] in referenced}
+            review_observations = [row for row in expand_compose_observations(json.loads(built.prompt))
+                                   if row.get("kind") == "tool" and row["observation_id"] in selected]
         return {
             "composed": composed,
+            "review_observations": review_observations,
             "evidence_catalog": actual_catalog,
             "gaps": list(dict.fromkeys([*state["gaps"], *gaps, *built.gaps, *composed["gaps"]])),
         }
@@ -732,8 +860,26 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         evidence = catalog()
         valid, gaps = await asyncio.to_thread(evidence.revalidate, state["evidence_catalog"], state["confirmed_context"])
         citations, reference_gaps = evidence.check_answer(state["composed"]["content"], valid)
+        mode = state.get("answer_review", "off")
+        support = "not_evaluated"
+        if mode != "off" and not state.get("status_action"):
+            packet = review_packet(state["question"], state["composed"]["content"], valid,
+                                   state.get("review_observations", []))
+            warnings = rule_gaps(packet)
+            if mode == "model":
+                if gaps or reference_gaps:
+                    support = "unverified"
+                elif not cancelled():
+                    review = await model_review(engine, state, packet, dispatch, journal)
+                    support = review["semantic_support"]
+                    warnings.extend(review["gaps"])
+                    if warnings and support == "supported":
+                        support = "flagged"
+            if cancelled():
+                return {"stop_reason": "cancelled"}
+            gaps.extend(warnings)
         gaps = list(dict.fromkeys([*state["gaps"], *gaps, *reference_gaps]))
-        payload = {"citations": citations, "gaps": gaps, "semantic_support": "not_evaluated"}
+        payload = {"citations": citations, "gaps": gaps, "semantic_support": support}
         # Revalidate on every replay; a saved positive check cannot bypass
         # a later source deletion or artifact integrity failure.
         if journal is None:
@@ -754,16 +900,28 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         }
         if engine.dispatcher is not None:
             result["tool_calls"] = (await engine.dispatcher.snapshot())["tool_calls"]
+        if not cancelled() and state.get("stop_reason") == "status_outcome_unknown":
+            result["answer"] = gaps[-1]
         if not cancelled() and not state.get("stop_reason"):
             if action.get("kind") == "clarify":
                 result.update(status="awaiting_input", question=action["question"])
-            elif action.get("kind") == "finish" or state.get("coverage_abort"):
+            elif (action.get("kind") == "finish" or state.get("coverage_abort")
+                  or state.get("status_action") or state.get("sampling_stopped")):
                 composed = state["composed"]
                 result.update(status="partial" if gaps or composed["status"] == "partial" else "completed",
                               answer=composed["content"], message_id=composed["message_id"],
                               citations=state.get("citations", []))
             elif state["steps"] >= state["max_steps"]:
                 result["gaps"] = [*gaps, "达到决策步数上限"]
+        if (state.get("partial_guidance") and not cancelled() and result["status"] == "partial"
+                and not state.get("composed") and result["answer"] is None):
+            reason = state.get("stop_reason")
+            if not reason and state["steps"] >= state["max_steps"]:
+                reason = "step_limit"
+            if reason in {"step_limit", "repeated_retrieval", "structured_response_invalid"}:
+                result["answer"] = planning_summary(
+                    reason, state["observations"], bool(state["confirmed_context"].get("environment_id")),
+                )
         return {"result": result}
 
     graph = StateGraph(SupportGraphState)
@@ -778,7 +936,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
     graph.add_edge("decide", "validate_action")
     graph.add_conditional_edges("validate_action", after_validation, ["decide", "execute", "compose_stream", "finalize"])
     graph.add_edge("execute", "persist_observation")
-    graph.add_conditional_edges("persist_observation", next_decision, ["decide", "finalize"])
+    graph.add_conditional_edges("persist_observation", next_decision, ["decide", "compose_stream", "finalize"])
     graph.add_edge("compose_stream", "validate_evidence")
     graph.add_edge("validate_evidence", "finalize")
     graph.add_edge("finalize", END)

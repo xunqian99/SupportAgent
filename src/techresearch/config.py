@@ -40,8 +40,12 @@ class Settings(BaseSettings):
     chat_model: str = "qwen-plus"
     support_compose_thinking: bool = False
     support_decision_json_schema: bool = False
-    support_retrieval_scheme: Literal["hybrid", "hybrid_rerank"] = "hybrid"
+    support_retrieval_scheme: Literal["hybrid", "hybrid_rerank", "auto"] = "hybrid"
     support_query_planning: bool = True
+    support_partial_guidance: bool = True
+    support_status_shortcut: bool = True
+    support_repeat_guard: bool = True
+    support_answer_review: Literal["off", "rules", "model"] = "rules"
     support_query_cache_ttl_seconds: int = Field(default=0, ge=0, le=86400)
     embedding_model: str = "text-embedding-v4"
     embedding_dimensions: int = Field(default=1024, ge=1024, le=1024)

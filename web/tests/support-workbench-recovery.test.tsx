@@ -61,6 +61,63 @@ function send(text: string) { fireEvent.change(screen.getByLabelText("输入问�
 describe("B06-B/C recovery projection and request epochs", () => {
   afterEach(() => { cleanup(); sessionStorage.clear(); transport.instances.length = 0; vi.unstubAllGlobals(); });
 
+  it("回答限制只在历史运行最后一条助手正文下展开，忽略过期和空白缺口", async () => {
+    const initial = snapshot("a", "completed");
+    initial.runs[0].gaps = ["已解决的旧限制"];
+    initial.runs.unshift({ id: "past", status: "partial", gaps: ["证据不足", "复核未完成", "  ", "证据不足"] });
+    initial.messages.unshift(
+      { id: "old", run_id: "past", role: "assistant", status: "partial", content: "原稿", superseded_by: "new" },
+      { id: "new", run_id: "past", role: "assistant", status: "partial", content: "保留的答复" },
+    );
+    initial.messages.push({ id: "latest", run_id: "r-a", role: "assistant", content: "最新答复" });
+    fixture(initial);
+    await ready();
+    const summary = screen.getByText(/回答限制/);
+    expect(summary.closest("article")).toHaveTextContent("保留的答复");
+    expect(screen.queryByText("已解决的旧限制")).not.toBeInTheDocument();
+    expect(screen.getByText("证据不足")).not.toBeVisible();
+    fireEvent.click(summary);
+    expect(screen.getByText("证据不足")).toBeVisible();
+    expect(screen.getByText("复核未完成")).toBeVisible();
+    expect(within(summary.closest("details")!).getAllByRole("listitem")).toHaveLength(2);
+    fireEvent.click(summary);
+    expect(screen.getByText("复核未完成")).not.toBeVisible();
+  });
+
+  it("回答限制随 run.partial 到达，保留已定稿正文且不重复显示顶部提示", async () => {
+    fixture();
+    await ready();
+    await emit(event("message.finalized", 11, { message_id: "answer", revision: 2, text: "本次答复" }));
+    expect(screen.queryByText(/回答限制/)).not.toBeInTheDocument();
+    await emit(event("run.partial", 12, { gaps: ["无法验证引用 D1"] }));
+    const summary = screen.getByText(/回答限制/);
+    expect(summary.closest("article")).toHaveTextContent("本次答复");
+    fireEvent.click(summary);
+    expect(screen.getByText("无法验证引用 D1")).toBeVisible();
+    expect(screen.queryByText(/部分完成：/)).not.toBeInTheDocument();
+  });
+
+  it("回答限制在无正文时只沿用原有状态提示", async () => {
+    fixture();
+    await ready();
+    await emit(event("run.partial", 11, { gaps: ["未取得运行记录"] }));
+    expect(screen.getByText("部分完成：未取得运行记录")).toBeVisible();
+    expect(screen.queryByText(/回答限制/)).not.toBeInTheDocument();
+  });
+
+  it("回答限制在新草稿仅有空白时不会被上一份正文遮蔽", async () => {
+    const initial = snapshot("a", "partial");
+    initial.runs[0].gaps = ["未生成新的答复"];
+    initial.messages.push(
+      { id: "old", run_id: "r-a", role: "assistant", status: "partial", content: "旧答复", superseded_by: "new" },
+      { id: "new", run_id: "r-a", role: "assistant", status: "partial", content: "   " },
+    );
+    fixture(initial);
+    await ready();
+    expect(screen.getByText("部分完成：未生成新的答复")).toBeVisible();
+    expect(screen.queryByText(/回答限制/)).not.toBeInTheDocument();
+  });
+
   it("长会话中逐条显示流式回答和最终依据，历史指标不随增量或输入反复渲染", async () => {
     const initial = snapshot();
     const metrics = {

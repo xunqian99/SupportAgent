@@ -112,6 +112,12 @@ def _report_payload(
     }
     if failure is not None:
         result["error"] = failure
+    if run.status == "partial":
+        terminal = next((event for event in reversed(events)
+                         if event.attempt == run.attempt and event.type == "run.partial"), None)
+        gaps = (terminal.payload or {}).get("gaps") if terminal else None
+        if isinstance(gaps, list):
+            result["gaps"] = list(dict.fromkeys(gap.strip() for gap in gaps if isinstance(gap, str) and gap.strip()))
     return result
 
 
@@ -130,9 +136,10 @@ def _render_markdown(title: str, data: dict, created_at: str) -> str:
         "",
         data["answer"] or "（没有已保存的回答正文）",
         "",
-        "## 运行证据",
-        "",
     ]
+    if data.get("gaps"):
+        lines.extend(["## 回答限制", "", *(f"- {gap}" for gap in data["gaps"]), ""])
+    lines.extend(["## 运行证据", ""])
     if data.get("error"):
         lines.insert(
             4,
@@ -211,6 +218,7 @@ def _render_html(title: str, data: dict, created_at: str) -> str:
         for index, citation in enumerate(data["citations"], 1)
     ) or "<p>无已保存引用。</p>"
     error = data.get("error")
+    gaps = "".join(f"<li>{text(gap)}</li>" for gap in data.get("gaps", []))
     error_html = (
         "<p>错误："
         + text(error.get("type", "UnknownError"))
@@ -239,7 +247,9 @@ def _render_html(title: str, data: dict, created_at: str) -> str:
         + text(data["question"] or "（未保存用户问题）")
         + "</p><h2>回答</h2><p>"
         + text(data["answer"] or "（没有已保存的回答正文）").replace("\n", "<br>")
-        + "</p><h2>运行证据</h2><ul>"
+        + "</p>"
+        + (f"<h2>回答限制</h2><ul>{gaps}</ul>" if gaps else "")
+        + "<h2>运行证据</h2><ul>"
         + observations
         + "</ul><h2>引用</h2>"
         + citations
