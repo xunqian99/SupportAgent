@@ -17,7 +17,9 @@ OBSERVED_FORMAT = "support-grounded-v4.1"
 COVERAGE_FORMAT = "support-grounded-v5"
 QUALITY_FORMAT = "support-grounded-v6"
 PLANNED_FORMAT = "support-grounded-v7"
-WITH_QUALITY = (QUALITY_FORMAT, PLANNED_FORMAT)
+CONDITIONAL_FORMAT = "support-grounded-v7.1"
+WITH_PLANNING = (PLANNED_FORMAT, CONDITIONAL_FORMAT)
+WITH_QUALITY = (QUALITY_FORMAT, *WITH_PLANNING)
 WITH_COVERAGE = (COVERAGE_FORMAT, *WITH_QUALITY)
 WITH_OBSERVATIONS = (OBSERVED_FORMAT, *WITH_COVERAGE)
 WITH_SCOPE = (SCOPED_FORMAT, *WITH_OBSERVATIONS)
@@ -360,7 +362,7 @@ def _without_example(item):
 
 class GroundedAnswer:
     def __init__(self, prompt, catalog, *, sourced=True, scoped=True, observed=True, coverage=True,
-                 quality=False, planned=False):
+                 quality=False, planned=False, conditional=False):
         packet = json.loads(prompt)
         self.sourced = sourced
         self.scoped = sourced and scoped
@@ -368,6 +370,7 @@ class GroundedAnswer:
         self.coverage = self.observed and coverage
         self.quality = self.coverage and quality
         self.planned = self.quality and planned
+        self.conditional = self.planned and conditional
         self.question = packet["question"]
         self.chinese = bool(re.search(r"[\u4e00-\u9fff]", packet["question"]))
         self.samples = RuntimeEvidence(
@@ -475,6 +478,8 @@ class GroundedAnswer:
         if not self.quality:
             return True
         title = self.delivered.get(key, {}).get("citation", {}).get("title")
+        if self.conditional and not answer_quality.preserves_condition(statement, witness["quote"]):
+            return False
         if self.planned and not answer_quality.supported_claim(self.question, statement, title, witness["quote"]):
             return False
         return answer_quality.supported_scope(self.question, statement, title, witness["quote"])
@@ -564,7 +569,10 @@ class GroundedAnswer:
             text = parts[0]
             if self.quality and key == "LIMIT":
                 text = re.sub(r"^无法(推断|确定|确认|判断)(?:本次|当前)故障的?原因。?$", r"无法\1故障原因", text)
-            if not _displayable(text, uncertain=self.coverage and key == "LIMIT"):
+            checked = text
+            if self.conditional and key == "LIMIT":
+                checked = answer_quality.attribution_check(text)
+            if not _displayable(checked, uncertain=self.coverage and key == "LIMIT"):
                 return None
             text = text.rstrip("。")
             check = text
@@ -586,7 +594,7 @@ class GroundedAnswer:
                 return f"{text}。"
             text = re.sub(r"^(?:建议|请|可以|可|需要|需|应|应当|请先)\s*", "", text)
             if key == "CHECK" and _CHECK.match(text):
-                if self.quality:
+                if self.quality and not (self.conditional and text.startswith("核对请求")):
                     text = re.sub(r"^核对请(?=.)", "", text)
                 if self.coverage:
                     text = re.sub(r"^核对(?:请(?=向|由|从|有)|(?=先确认|按|向|以同一))", "", text)

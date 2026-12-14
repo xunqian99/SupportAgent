@@ -38,6 +38,22 @@ PLANNED_DIAGNOSTIC = DIAGNOSTIC + (
 )
 
 
+def attribution_check(text):
+    """Only a bounded question of attribution can omit the incident qualifier in the check."""
+    if re.fullmatch(
+        r"(?:不能|无法)(?:仅凭[\u4e00-\u9fff]{1,12})?(?:判断|确定|确认)"
+        r"本次故障由谁(?:上线|发布|部署|变更)?引起。?", text,
+    ):
+        return text.replace("本次故障", "故障")
+    return text
+
+
+def preserves_condition(statement, quote):
+    if "自动" in statement and re.search(r"\bdepending on\b.{0,90}\b(?:option|setting)\b", quote, re.I | re.S):
+        return bool(re.search(r"取决于|依赖|基于|依据|视.{1,30}而定|若启用|开启后|启用时|由.{1,30}控制", statement))
+    return True
+
+
 def supported_claim(question, statement, title, quote):
     """Keep examples and optional instructions in their original scope."""
     if re.search(r"仅(?:限|能|有|可|支持|允许)|只能|只会|只随|只支持|绝不|完全无关", statement):

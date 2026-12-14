@@ -375,7 +375,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if getattr(config, "support_quality_mode", False) is True:
             answer_format = grounded_answer.QUALITY_FORMAT
             if callable(getattr(engine.retrieval, "titles", None)):
-                answer_format = grounded_answer.PLANNED_FORMAT
+                answer_format = grounded_answer.CONDITIONAL_FORMAT
                 if (not cancelled() and planning and getattr(engine, "grounded_answers", False)
                         and effective == "hybrid_rerank" and not engine.allowed_tools
                         and policy is None and hint is None and tools >= 4 and steps >= 5
@@ -487,7 +487,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         repair = state.get("decision_error") is not None
         step = state["steps"] + 1
         formatter = getattr(engine.provider, "structured_format", None)
-        if (state.get("grounded_format") == grounded_answer.PLANNED_FORMAT and
+        if (state.get("grounded_format") in grounded_answer.WITH_PLANNING and
                 (state.get("source_queries") or (step == 1 and state.get("source_titles")))):
             if policy is not None or engine.allowed_tools:
                 raise ReActError("检索范围已变化，不能继续目录规划")
@@ -941,7 +941,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         numbered = grounded and answer_format in grounded_answer.WITH_NUMBERS
         if grounded:
             diagnostic = bool(engine.allowed_tools or policy is not None or state.get("provided_evidence"))
-            if answer_format == grounded_answer.PLANNED_FORMAT:
+            if answer_format in grounded_answer.WITH_PLANNING:
                 compose_system = answer_quality.PLANNED_DIAGNOSTIC if diagnostic else answer_quality.PLANNED_DOCUMENT
             elif answer_format == grounded_answer.QUALITY_FORMAT:
                 compose_system = answer_quality.DIAGNOSTIC if diagnostic else answer_quality.DOCUMENT
@@ -1005,7 +1005,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                     observed=answer_format in grounded_answer.WITH_OBSERVATIONS,
                     coverage=answer_format in grounded_answer.WITH_COVERAGE,
                     quality=answer_format in grounded_answer.WITH_QUALITY,
-                    planned=answer_format == grounded_answer.PLANNED_FORMAT,
+                    planned=answer_format in grounded_answer.WITH_PLANNING,
+                    conditional=answer_format == grounded_answer.CONDITIONAL_FORMAT,
                 ) if grounded else None
                 if plan is not None:
                     source = render_task_answer(source, plan)

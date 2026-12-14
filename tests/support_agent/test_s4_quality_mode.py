@@ -252,7 +252,7 @@ async def test_catalog_uses_one_decision_and_resumes_without_replanning():
     assert [q for _, q, _ in agent.retrieval.calls] == QUERIES
     assert all(opts["limit"] == 6 and opts["include_titles"] for _, _, opts in agent.retrieval.calls)
     assert final["steps"] == 5 and final["tool_calls"] == 4
-    assert final["grounded_format"] == "support-grounded-v7"
+    assert final["grounded_format"] == "support-grounded-v7.1"
     assert CLAIM in final["result"]["answer"]
     assert sum(k == "decision" for k, _ in events) == 5
     assert all(v["total_sizing_tokens"] <= 12000 for k, v in events if k == "context.built")
@@ -333,3 +333,67 @@ async def test_live_requests_keep_the_clarification_path(question):
     lookups = with_catalog(agent)
     result = await agent.run(question)
     assert not lookups and result.status == "awaiting_input"
+
+
+async def test_request_noun_and_unknown_attribution_are_preserved():
+    agent, _ = quality([
+        "不能仅凭现有材料判断本次故障由谁引起 [LIMIT]",
+        "核对请求环境与所属服务 [CHECK]", "核对请求编号与响应时间 [CHECK]", "END"
+    ])
+    with_catalog(agent)
+    result = await agent.run("缺少变更记录时能判断是谁引起的吗？")
+    assert "核对请求环境" in result.answer and "核对请求编号" in result.answer
+    assert "不能仅凭现有材料判断本次故障由谁引起" in result.answer
+
+
+async def test_automatic_effects_require_the_option_dependency():
+    agent, _ = quality([
+        "队列不存在则自动创建 [D1.1]",
+        "能否自动创建取决于所选配置 [D1.1]", "END",
+    ])
+    with_catalog(agent)
+    hit = agent.retrieval.hits["manual"][0]
+    text = "It will automatically generate a queue (depending on the configured option)."
+    hit.update(text=text)
+    hit["citation"].update(quote=text, end=51 + len(text))
+    result = await agent.run("未配置时会新建队列吗？")
+    assert "不存在则自动" not in result.answer and "取决于" in result.answer
+
+
+async def test_persisted_catalog_plan_uses_real_permits_and_verified_quotes(
+    session_factory, users, tmp_path, support_sizing_counter,
+):
+    from techresearch.support.checkpoints import SupportGraphPersistence
+    from techresearch.support.events import SupportEventStore
+    from techresearch.support.ingestion import IngestionService
+    from techresearch.support.retrieval import SupportRetrievalService
+    from techresearch.support.runtime import SupportRunRuntime
+
+    from .test_s2_retrieval import FakeProvider
+    from .test_s4_grounded_answer import QUOTE
+
+    owner = users[0]
+    ingestion = IngestionService(session_factory, tmp_path, counter=support_sizing_counter)
+    job = ingestion.create_job(owner, "self://manual/" + uuid4().hex, "Manual",
+                               QUOTE.encode(), "text/plain", idempotency_key=uuid4().hex)
+    ingestion.run(job.id)
+    store = SupportEventStore(session_factory)
+    runtime = SupportRunRuntime(session_factory)
+    run = store.append_user_message(owner, "手册", QUESTION, uuid4().hex)
+    claim = runtime.claim(owner, run["run_id"])
+    agent, _ = quality([CLAIM + " [D1.1]", "END"], owner=owner, counter=support_sizing_counter)
+    with_catalog(agent)
+
+    adapter = FakeProvider()
+    agent.provider.embed, agent.provider.rerank = adapter.embed, adapter.rerank
+    agent.retrieval = SupportRetrievalService(session_factory, profile={
+        "model": "test-embedding", "dimensions": 1024, "profile_version": "test-v1",
+    })
+    await agent.retrieval.index_version(owner, job.version_id, adapter)
+    agent.persistence = SupportGraphPersistence(session_factory, claim)
+    question, history = runtime.load_question(owner, run["run_id"], include_history=True)
+    result = await runtime.execute(claim, agent, question, messages=history)
+    assert agent.provider.prompts == [{"question": QUESTION, "titles": ["Manual"]}]
+    assert result.answer == CLAIM + " [D1]。" and result.tool_calls == 5
+    assert len(adapter.rerank_calls) == 4
+    assert result.citations[0]["supporting_quotes"][0]["quote"] == QUOTE
