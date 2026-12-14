@@ -18,7 +18,9 @@ from . import (
     answer_completeness,
     answer_quality,
     answer_scope,
+    evidence_brief,
     grounded_answer,
+    manual_terms,
     query_plan,
     source_queries,
 )
@@ -375,7 +377,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if getattr(config, "support_quality_mode", False) is True:
             answer_format = grounded_answer.QUALITY_FORMAT
             if callable(getattr(engine.retrieval, "titles", None)):
-                answer_format = grounded_answer.CONDITIONAL_FORMAT
+                answer_format = grounded_answer.FIELD_FORMAT
                 if (not cancelled() and planning and getattr(engine, "grounded_answers", False)
                         and effective == "hybrid_rerank" and not engine.allowed_tools
                         and policy is None and hint is None and tools >= 4 and steps >= 5
@@ -438,7 +440,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                        "action": source_queries.action(state, state["source_queries"]).model_dump()}
 
         async def generate():
-            result = await engine.provider.generate(source_queries.SYSTEM, built.prompt, source_queries.QuerySet)
+            result = await engine.provider.generate(source_queries.instructions(state), built.prompt, source_queries.QuerySet)
             return source_queries.validated_queries(source_queries.QuerySet.model_validate(result).queries)
 
         saved = await asyncio.to_thread(journal.load, key, request) if journal is not None else None
@@ -512,6 +514,12 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                 decision_system += answer_completeness.diagnostic_search(state, engine.allowed_tools)
                 if quality:
                     decision_system += answer_quality.DIAGNOSTIC_SEARCH
+                    if state.get("grounded_format") in grounded_answer.WITH_BRIEF:
+                        decision_system += evidence_brief.DIAGNOSTIC_HINT
+                    if state.get("grounded_format") in grounded_answer.WITH_INDEX:
+                        decision_system += evidence_brief.missing_samples(state, engine.allowed_tools)
+                    if state.get("grounded_format") == grounded_answer.FIELD_FORMAT:
+                        decision_system += evidence_brief.stage_hint(state, engine.allowed_tools)
             if state.get("grounded_format") in grounded_answer.WITH_SCOPE:
                 decision_system += query_plan.task_log_hint(state, engine.allowed_tools)
         if state.get("evidence_guidance") and not engine.allowed_tools and policy is None:
@@ -941,7 +949,12 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         numbered = grounded and answer_format in grounded_answer.WITH_NUMBERS
         if grounded:
             diagnostic = bool(engine.allowed_tools or policy is not None or state.get("provided_evidence"))
-            if answer_format in grounded_answer.WITH_PLANNING:
+            if answer_format in grounded_answer.WITH_INDEX and not diagnostic:
+                compose_system = evidence_brief.FOCUSED_DOCUMENT + manual_terms.focus(state["question"])
+            elif answer_format in grounded_answer.WITH_BRIEF:
+                compose_system = (answer_quality.PLANNED_DIAGNOSTIC + evidence_brief.DIAGNOSTIC_END
+                                  if diagnostic else evidence_brief.DOCUMENT)
+            elif answer_format in grounded_answer.WITH_PLANNING:
                 compose_system = answer_quality.PLANNED_DIAGNOSTIC if diagnostic else answer_quality.PLANNED_DOCUMENT
             elif answer_format == grounded_answer.QUALITY_FORMAT:
                 compose_system = answer_quality.DIAGNOSTIC if diagnostic else answer_quality.DOCUMENT
@@ -974,6 +987,16 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             catalog().build_with_audit, state["observations"], state["confirmed_context"],
         )
         built = builder.build_compose(**inputs, evidence_catalog=entries, numbered_passages=numbered)
+        steps = state["steps"]
+        if (grounded and answer_format in grounded_answer.WITH_BRIEF and not diagnostic
+                and state.get("manual_terms") and not engine.allowed_tools and policy is None
+                and getattr(config, "support_decision_json_schema", False) is True):
+            brief, counted = await evidence_brief.prepare(engine, state, built, dispatch, journal, emit)
+            if cancelled():
+                return {"stop_reason": "cancelled", "steps": steps + int(counted)}
+            if counted:
+                steps += 1
+                built = evidence_brief.with_outline(built, brief, engine.counter, compose_system)
         actual_catalog = built.evidence_catalog
         plan = build_task_answer_plan(built.prompt, actual_catalog, scope) if task_mode else None
         actual_document_ids = [entry["id"] for entry in actual_catalog if entry["kind"] == "document"]
@@ -994,8 +1017,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if journal is None:
             await emit("context.built", metadata)
         else:
-            await asyncio.to_thread(journal.commit, f"compose.context:{state['steps']}", request, {}, [("context.built", metadata)])
-        key = f"compose.result:{state['steps']}"
+            await asyncio.to_thread(journal.commit, f"compose.context:{steps}", request, {}, [("context.built", metadata)])
+        key = f"compose.result:{steps}"
         saved = await asyncio.to_thread(journal.load, key, request) if journal is not None else None
         if saved is None:
             async def compose():
@@ -1006,7 +1029,11 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                     coverage=answer_format in grounded_answer.WITH_COVERAGE,
                     quality=answer_format in grounded_answer.WITH_QUALITY,
                     planned=answer_format in grounded_answer.WITH_PLANNING,
-                    conditional=answer_format == grounded_answer.CONDITIONAL_FORMAT,
+                    conditional=answer_format in grounded_answer.WITH_CONDITIONS,
+                    complete=answer_format in grounded_answer.WITH_BRIEF,
+                    indexed=answer_format in grounded_answer.WITH_INDEX,
+                    publish=answer_format in grounded_answer.WITH_PUBLICATION,
+                    fields=answer_format == grounded_answer.FIELD_FORMAT,
                 ) if grounded else None
                 if plan is not None:
                     source = render_task_answer(source, plan)
@@ -1036,6 +1063,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                                    if row.get("kind") == "tool" and row["observation_id"] in selected]
         return {
             "composed": composed,
+            "steps": steps,
             "review_observations": review_observations,
             "evidence_catalog": actual_catalog,
             "gaps": list(dict.fromkeys([*state["gaps"], *gaps, *built.gaps, *composed["gaps"]])),

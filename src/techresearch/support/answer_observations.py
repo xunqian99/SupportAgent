@@ -6,6 +6,7 @@ from collections import Counter
 from datetime import datetime
 
 from .context_budget import TASK_ID_PATTERN, ContextBuilder, explicit_task_ids
+from .independent_observations import earlier_depths, independent_events
 from .observation_encoding import expand_compose_observations
 from .status_query import worker_control_reading
 from .submitted_evidence import attached_records, consistent_response, valid_time
@@ -217,9 +218,10 @@ def _linked_events(packet, catalog, observations, *, include_intervals, event_na
 class RuntimeEvidence:
     """Select read-only advice from validated, already displayed observations."""
 
-    def __init__(self, packet, catalog, *, include_attachments=True, scoped=True, quality=False):
+    def __init__(self, packet, catalog, *, include_attachments=True, scoped=True, quality=False,
+                 complete=False):
         if scoped and not consistent_response(packet):
-            packet = {**packet, "provided_evidence": {}}
+            packet = {**packet, "provided_evidence": {}, "provided_history": []}
         observations = expand_compose_observations(packet)
         counts = Counter(item.get("observation_id") for item in observations)
         environment = (packet.get("confirmed_context") or {}).get("environment_id")
@@ -240,6 +242,14 @@ class RuntimeEvidence:
             event_names=event_names,
         )
         self.entries = {item["id"]: item for item in catalog}
+        task_keys = list(events)
+        if complete:
+            for key, entry in self.entries.items():
+                if entry.get("tool_name") != "get_recent_logs":
+                    continue
+                row = rows.get(entry["observation_id"])
+                if row and (extra := independent_events(row, packet.get("confirmed_context") or {})):
+                    events[key] = [*events.get(key, []), *extra]
         self.runtime = {
             key: _sample(item, rows.get(item["observation_id"]), events.get(key), scoped=scoped)
             for key, item in self.entries.items()
@@ -252,7 +262,10 @@ class RuntimeEvidence:
             and (row := rows.get(item["observation_id"]))
             and (row.get("result") or row.get("result_metadata") or {}).get("status") == "error"
         }
-        self.linked = [key for key in events if self.runtime.get(key)]
+        self.linked = [key for key in task_keys if self.runtime.get(key)]
+        self.independent = [
+            key for key in events if key not in task_keys and self.runtime.get(key)
+        ]
         self.readings = {
             key: (
                 self.entries[key]["environment_id"],
@@ -266,6 +279,11 @@ class RuntimeEvidence:
             if text
         }
         valid = self.readings.keys() - self.failed
+        db = [k for k in self.entries if self.entries[k].get("tool_name") == "check_database_connection"]
+        self.single_read_success = (
+            len(db) == 1 and db[0] in valid
+            and rows[self.entries[db[0]]["observation_id"]]["result"].get("reachable") is True
+        )
         self.event_names = {name for key in valid for name in event_names.get(key, ())}
         depths = {
             self.readings[key]
@@ -280,6 +298,10 @@ class RuntimeEvidence:
                                      quality=quality)
             if extra:
                 self.response = (self.response or "") + extra
+            if complete:
+                valid_rows = [rows[self.entries[key]["observation_id"]] for key in valid]
+                if prior := earlier_depths(packet, valid_rows):
+                    self.response = (self.response or "") + prior
         # Never select a new target here. The reading must already have passed
         # the same identity, environment and timestamp checks as a user-visible O.
         self.requested = [

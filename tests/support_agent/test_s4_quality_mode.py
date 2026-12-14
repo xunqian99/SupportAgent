@@ -252,13 +252,13 @@ async def test_catalog_uses_one_decision_and_resumes_without_replanning():
     assert [q for _, q, _ in agent.retrieval.calls] == QUERIES
     assert all(opts["limit"] == 6 and opts["include_titles"] for _, _, opts in agent.retrieval.calls)
     assert final["steps"] == 5 and final["tool_calls"] == 4
-    assert final["grounded_format"] == "support-grounded-v7.1"
+    assert final["grounded_format"] == "support-grounded-v9.2"
     assert CLAIM in final["result"]["answer"]
     assert sum(k == "decision" for k, _ in events) == 5
     assert all(v["total_sizing_tokens"] <= 12000 for k, v in events if k == "context.built")
 
 
-async def test_catalog_stops_when_sixteen_different_hits_have_been_returned():
+async def test_catalog_reserves_slots_for_the_last_query_within_sixteen_hits():
     agent, _ = quality(["无法确定队列 [LIMIT]", "END"])
     with_catalog(agent)
     for q in QUERIES:
@@ -267,8 +267,8 @@ async def test_catalog_stops_when_sixteen_different_hits_have_been_returned():
             hit["citation"]["chunk_id"] = q + str(n)
         agent.retrieval.hits[q] = hits
     result = await agent.run(QUESTION)
-    assert [opts.get("limit") for _, _, opts in agent.retrieval.calls] == [6, 6, 4]
-    assert result.steps == 4 and result.tool_calls == 3
+    assert [opts.get("limit") for _, _, opts in agent.retrieval.calls] == [6, 6, 2, 2]
+    assert result.steps == 5 and result.tool_calls == 4
 
 
 @pytest.mark.parametrize("query", ["", "manual", "http://private", "x\nt", "pwd=secret", TASK])
@@ -360,8 +360,9 @@ async def test_automatic_effects_require_the_option_dependency():
     assert "不存在则自动" not in result.answer and "取决于" in result.answer
 
 
+@pytest.mark.parametrize("use_brief", [True, False])
 async def test_persisted_catalog_plan_uses_real_permits_and_verified_quotes(
-    session_factory, users, tmp_path, support_sizing_counter,
+    session_factory, users, tmp_path, support_sizing_counter, use_brief,
 ):
     from techresearch.support.checkpoints import SupportGraphPersistence
     from techresearch.support.events import SupportEventStore
@@ -385,6 +386,16 @@ async def test_persisted_catalog_plan_uses_real_permits_and_verified_quotes(
     with_catalog(agent)
 
     adapter = FakeProvider()
+    if use_brief:
+        agent.provider.config.support_decision_json_schema = True
+        original = agent.provider.generate
+
+        async def generate(system, prompt, schema):
+            if schema.__name__ == "EvidenceBrief":
+                return schema(facts=["D1.1 " + CLAIM], checks=[], boundary="")
+            return await original(system, prompt, schema)
+
+        agent.provider.generate = generate
     agent.provider.embed, agent.provider.rerank = adapter.embed, adapter.rerank
     agent.retrieval = SupportRetrievalService(session_factory, profile={
         "model": "test-embedding", "dimensions": 1024, "profile_version": "test-v1",
@@ -395,5 +406,7 @@ async def test_persisted_catalog_plan_uses_real_permits_and_verified_quotes(
     result = await runtime.execute(claim, agent, question, messages=history)
     assert agent.provider.prompts == [{"question": QUESTION, "titles": ["Manual"]}]
     assert result.answer == CLAIM + " [D1]。" and result.tool_calls == 5
+    assert result.steps == 5 + int(use_brief)
+    assert ("brief" in agent.provider.composed[0]["limits"]) == use_brief
     assert len(adapter.rerank_calls) == 4
     assert result.citations[0]["supporting_quotes"][0]["quote"] == QUOTE
