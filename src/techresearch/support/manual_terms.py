@@ -97,6 +97,27 @@ def focus(question):
     )
 
 
+def review_focus(question):
+    """Add comparison dimensions to the writing pass, without changing search or earlier checkpoints."""
+    hints = []
+    for terms, _ in _topics(question):
+        if "task_routes" in terms:
+            hints.append("队列定义、缺失队列的创建开关、默认路由键与调用级覆盖、绑定及传输限制")
+        elif "max_connections" in terms:
+            hints.append("每个应用实例的池上限与实例数、总连接预算、按应用分组的实际会话及对应视图")
+        elif "broadcast" in terms:
+            hints.append("控制命令传输方式与待回复节点、无响应的解释边界")
+        elif "pg_stat_activity" in terms:
+            hints.append("活动视图及字段原名、累积统计刷新条件与事务缓存")
+        elif "result_expires" in terms:
+            hints.append("已存结果的清理机制与留存时长、查询时点。只讨论用户询问的过期类型")
+        elif "版本:" in terms:
+            hints.append("保留原记录、缺口标注、所需版本的原文补证与结论复核顺序")
+        elif "诊断归档" in terms:
+            hints.append("区分手册预期、实际采样与未证实的原因，记录采样时间及实际范围")
+    return focus(question) + "".join("\n核对范围包括" + h + "。" for h in hints[:2])
+
+
 def review_claim(text, quote):
     if re.search(r"提要|候选段落|提示词|段落编号|内部指令", text):
         return False

@@ -243,13 +243,17 @@ class RuntimeEvidence:
         )
         self.entries = {item["id"]: item for item in catalog}
         task_keys = list(events)
+        self.distinct_phases = set()
         if complete:
             for key, entry in self.entries.items():
                 if entry.get("tool_name") != "get_recent_logs":
                     continue
                 row = rows.get(entry["observation_id"])
-                if row and (extra := independent_events(row, packet.get("confirmed_context") or {})):
+                phases = set()
+                if row and (extra := independent_events(row, packet.get("confirmed_context") or {}, phases=phases)):
                     events[key] = [*events.get(key, []), *extra]
+                    if len(phases) > 1:
+                        self.distinct_phases.add(key)
         self.runtime = {
             key: _sample(item, rows.get(item["observation_id"]), events.get(key), scoped=scoped)
             for key, item in self.entries.items()
@@ -282,7 +286,6 @@ class RuntimeEvidence:
         db = [k for k in self.entries if self.entries[k].get("tool_name") == "check_database_connection"]
         self.single_read_success = (
             len(db) == 1 and db[0] in valid
-            and rows[self.entries[db[0]]["observation_id"]]["result"].get("reachable") is True
         )
         self.event_names = {name for key in valid for name in event_names.get(key, ())}
         depths = {

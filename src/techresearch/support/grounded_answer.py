@@ -3,7 +3,15 @@
 import json
 import re
 
-from . import answer_quality, answer_scope, archive_readings, manual_terms
+from . import (
+    answer_balance,
+    answer_quality,
+    answer_scope,
+    archive_readings,
+    claim_binding,
+    manual_definitions,
+    manual_terms,
+)
 from .answer_observations import RuntimeEvidence
 from .citation_format import checked_quotes, reference_ids
 from .passages import passage_span
@@ -22,7 +30,15 @@ COMPLETE_FORMAT = "support-grounded-v8"
 INDEXED_FORMAT = "support-grounded-v9"
 PUBLISH_FORMAT = "support-grounded-v9.1"
 FIELD_FORMAT = "support-grounded-v9.2"
-WITH_PUBLICATION = (PUBLISH_FORMAT, FIELD_FORMAT)
+CLAIM_FORMAT = "support-grounded-v10"
+MANUAL_FORMAT = "support-grounded-v11"
+BALANCED_FORMAT = "support-grounded-v12"
+DEFINITION_FORMAT = "support-grounded-v13"
+WITH_BALANCE = (BALANCED_FORMAT, DEFINITION_FORMAT)
+WITH_MANUAL = (MANUAL_FORMAT, *WITH_BALANCE)
+WITH_CLAIMS = (CLAIM_FORMAT, *WITH_MANUAL)
+WITH_FIELDS = (FIELD_FORMAT, *WITH_CLAIMS)
+WITH_PUBLICATION = (PUBLISH_FORMAT, *WITH_FIELDS)
 WITH_INDEX = (INDEXED_FORMAT, *WITH_PUBLICATION)
 WITH_BRIEF = (COMPLETE_FORMAT, *WITH_INDEX)
 WITH_CONDITIONS = (CONDITIONAL_FORMAT, *WITH_BRIEF)
@@ -291,7 +307,7 @@ _CLOCK = re.compile(
 
 def _document(
     entry, fragment, statement, *, last=None, delivered=None, grouped=False, headers=None, planned=False,
-    complete=False, publish=False, fields=False,
+    complete=False, publish=False, fields=False, claims=False, manual=False, balanced=False, definitions=False,
 ):
     citation = entry["citation"]
     text = citation.get("quote", "")
@@ -316,6 +332,29 @@ def _document(
         return None
     a, b = span
     # Named options, identifier spelling, numbers and versions must appear in this very excerpt.
+    if claims:
+        if type(fragment) is int and fragment > 1 and (last is None or manual):
+            before = passage_span(entry, delivered or {}, fragment - 1, fragment - 1, grouped=grouped)
+            if before and (
+                claim_binding.lead_in(statement, text[before[0]:a], text[a:b], manual=manual)
+                or balanced and (
+                    answer_balance.caption(statement, text[before[0]:a], text[a:b], definitions=definitions)
+                    or answer_balance.needs_columns(statement, text[before[0]:a], text[a:b])
+                )
+            ):
+                if last is None and passage_span(entry, delivered or {}, fragment - 1, fragment, grouped=grouped):
+                    a = before[0]
+                elif manual and headers is not None:
+                    headers.append({"quote": text[before[0]:a], "start": start + before[0], "end": start + a})
+        if not _displayable(statement, source=text[a:b]):
+            return None
+        statement = claim_binding.validation_copy(statement, text[a:b])
+        if manual and statement:
+            statement = claim_binding.manual_validation(statement, text[a:b])
+        if balanced and statement:
+            statement = answer_balance.count(statement, text[a:b])
+        if not statement:
+            return None
     if fields:
         if not _displayable(statement, source=text[a:b]):
             return None
@@ -401,7 +440,7 @@ def _without_example(item):
 class GroundedAnswer:
     def __init__(self, prompt, catalog, *, sourced=True, scoped=True, observed=True, coverage=True,
                  quality=False, planned=False, conditional=False, complete=False, indexed=False,
-                 publish=False, fields=False):
+                 publish=False, fields=False, claims=False, manual=False, balanced=False, definitions=False):
         packet = json.loads(prompt)
         self.sourced = sourced
         self.scoped = sourced and scoped
@@ -414,6 +453,10 @@ class GroundedAnswer:
         self.indexed = self.complete and indexed
         self.publish = self.indexed and publish
         self.fields = self.publish and fields
+        self.claims = self.fields and claims
+        self.manual = self.claims and manual
+        self.balanced = self.manual and balanced
+        self.definitions = self.balanced and definitions
         self.question = packet["question"]
         self.chinese = bool(re.search(r"[\u4e00-\u9fff]", packet["question"]))
         self.samples = RuntimeEvidence(
@@ -493,7 +536,13 @@ class GroundedAnswer:
                 settings -= manual_terms.time_fields(following, statement)
             if settings - _markers(statement):
                 return None
-        return self._render([key, start, end, statement])
+        line = self._render([key, start, end, statement])
+        if self.balanced and not line:
+            reduced = answer_balance.shorter(statement, following)
+            if reduced != statement:
+                self._reject()
+                return self._render([key, start, end, reduced])
+        return line
 
     def _render_pair(self, selections):
         statement = selections[0][-1]
@@ -513,6 +562,7 @@ class GroundedAnswer:
             witness = _document(
                 entry, number, statement, delivered=self.delivered.get(key), grouped=self.coverage,
                 planned=self.planned, complete=self.complete, publish=self.publish, fields=self.fields,
+                claims=self.claims, manual=self.manual, balanced=self.balanced, definitions=self.definitions,
             )
             if (
                 not witness
@@ -531,6 +581,12 @@ class GroundedAnswer:
         if not self.quality:
             return True
         title = self.delivered.get(key, {}).get("citation", {}).get("title")
+        if self.definitions and not manual_definitions.scoped(self.question, statement, witness["quote"]):
+            return False
+        if self.balanced and not answer_balance.relevant(self.question, statement, witness["quote"]):
+            return False
+        if self.manual and not claim_binding.manual_scope(self.question, statement, witness["quote"]):
+            return False
         if self.publish and not manual_terms.explicit_subject(statement, witness["quote"]):
             return False
         if self.indexed and not manual_terms.review_claim(statement, witness["quote"]):
@@ -540,6 +596,24 @@ class GroundedAnswer:
         if self.planned and not answer_quality.supported_claim(self.question, statement, title, witness["quote"]):
             return False
         return answer_quality.supported_scope(self.question, statement, title, witness["quote"])
+
+    def _separate_claims(self, selections):
+        """Use both labels in their given order or neither. Never keep a dangling condition."""
+        if not self.claims or self.diagnostic or selections[0][:2] == selections[1][:2]:
+            return None
+        parts = claim_binding.separate(selections[0][-1])
+        if not parts:
+            return None
+        lines = []
+        for (key, number, _), part in zip(selections, parts, strict=True):
+            line = self._render([key, number, part])
+            if not line:
+                return None
+            lines.append(line)
+        # Both bindings must be independently retained when a stream is cut short.
+        combined = "；".join(line.removesuffix("。") for line in lines) + "。"
+        self.witnesses[combined] = [w for line in lines for w in self.witnesses[line]]
+        return combined
 
     def _render(self, item):
         if (
@@ -597,14 +671,22 @@ class GroundedAnswer:
                 grouped=self.coverage,
                 headers=headers,
                 planned=self.planned, complete=self.complete, publish=self.publish, fields=self.fields,
+                claims=self.claims, manual=self.manual, balanced=self.balanced, definitions=self.definitions,
             )
             if witness:
-                if not self._in_scope(key, statement, witness):
+                scope = witness
+                if self.balanced and headers and headers[-1]["end"] == witness["start"]:
+                    scope = {"quote": headers[-1]["quote"] + witness["quote"]}
+                if not self._in_scope(key, statement, scope):
                     return None
                 if any(scheme not in witness["quote"] for scheme in schemes):
                     return None
                 if self.scoped and not answer_scope.has_source_terms(statement, witness["quote"]):
                     return None
+                if self.claims:
+                    statement = claim_binding.named_subject(statement, witness["quote"], self.question)
+                    if self._private(statement) or not _displayable(statement, source=witness["quote"]):
+                        return None
                 if type(fragment) is int and statement.startswith(
                     ("这些", "它们", "该项", "These ", "This ")
                 ):
@@ -627,6 +709,8 @@ class GroundedAnswer:
             if self.quality and key == "LIMIT":
                 text = re.sub(r"^无法(推断|确定|确认|判断)(?:本次|当前)故障的?原因。?$", r"无法\1故障原因", text)
             checked = text
+            if self.definitions and not manual_definitions.uncertain(text, self.samples.distinct_phases):
+                return None
             if self.conditional and key == "LIMIT":
                 checked = answer_quality.attribution_check(text)
             if self.publish:
@@ -635,6 +719,21 @@ class GroundedAnswer:
                 checked = manual_terms.advice_for_validation(key, checked)
             if self.fields and key == "CHECK":
                 checked = manual_terms.read_only_check(checked)
+            if self.manual:
+                if key == "CHECK":
+                    if self.balanced and not answer_balance.check_scope(text):
+                        return None
+                    checked = claim_binding.advice(checked)
+                    if not checked:
+                        return None
+                if key == "LIMIT" and claim_binding.denies_start(text, self.samples.event_names):
+                    return None
+            if (self.claims and key == "LIMIT" and self.shown & self.samples.distinct_phases
+                    and claim_binding.contradicts_phases(text)):
+                if tail := re.search(r"，也?((?:不能|无法)[^，。]{1,60}因果关系)。?$", text):
+                    self._reject()
+                    return self._render([key, tail[1]])
+                return None
             if self.fields and key == "LIMIT" and self.samples.single_read_success and re.search(
                 r"(?<!历史)(?<!此前)只读探针的?连接失败", text,
             ):
@@ -684,6 +783,14 @@ class GroundedAnswer:
         key = item[0].strip()
         if self.diagnostic and key.startswith("D") and self.manual_count >= 2:
             return True
+        if self.balanced and not self.diagnostic and key.startswith("D"):
+            if self.manual_count >= 5 and (self.manual_count >= 6 or not answer_balance.is_exception(item)):
+                return True
+            if self.manual_count == 4 and any(
+                answer_balance.extract(self.question, span["quote"], "\n".join(sorted(self.emitted)))
+                for line in self.emitted for _, span in self.witnesses.get(line, ())
+            ):
+                return True
         pending = self.required - self.seen_readings
         if key == "USER" or self.readings.get(key) in pending:
             return False
@@ -730,10 +837,13 @@ class GroundedAnswer:
             self._reject()
             return None
         if isinstance(item, tuple):
-            text = self._render_pair(item) or self._adjacent_definition(item)
+            text = self._render_pair(item) or self._adjacent_definition(item) or self._separate_claims(item)
             item = item[0]
         else:
             text = self._render(item)
+            if self.manual and not text and (check := claim_binding.standalone_check(item)):
+                text = self._render(check)
+                self._reject()
             if self.fields and not text and isinstance(item, list) and len(item) == 3 and (
                 isinstance(item[0], str) and type(item[1]) is int and isinstance(item[2], str)
             ):
@@ -742,6 +852,12 @@ class GroundedAnswer:
                 quote = self.delivered.get(key, {}).get("citation", {}).get("passages", {}).get(label)
                 if quote and len(statement) <= 220:
                     reduced = manual_terms.safe_excerpt(statement, quote)
+                    if self.claims and reduced == statement:
+                        reduced = claim_binding.narrower(statement, quote)
+                    if self.manual and reduced == statement:
+                        reduced = claim_binding.qualify(statement, quote)
+                    if self.balanced and reduced == statement:
+                        reduced = answer_balance.shorter(statement, quote)
                     prefix = re.match(r"(-[A-Za-z])\s*给出的(?=\w)", statement)
                     if prefix and number - 1 in self.selected.get(key, ()) and any(
                         prefix[1] in _markers(line) and f"[{key}]" in line for line in self.emitted
@@ -783,6 +899,10 @@ class GroundedAnswer:
                 self.mentioned.update(answer_scope.names(self.runtime[key]))
                 self.known.update(_markers(self.runtime[key]))
         if key == "CHECK":
+            if self.balanced and self.chinese and not self.diagnostic and self.checks == 1:
+                extra = self._extra_check("\n".join(sorted(self.emitted)) + "\n" + text)
+                if extra:
+                    text = self._render(["CHECK", item[1].rstrip("。") + "，另核对" + extra]) or text
             if self.checks >= 2:
                 self._reject()
                 return None
@@ -801,10 +921,24 @@ class GroundedAnswer:
         terms = set(re.findall(r"[A-Za-z][A-Za-z_0-9]*", self.question))
         compare = re.search(r"参数|传入|调用|选项|路由", self.question)
         columns = re.search(r"统计|监控|字段|视图|会话", self.question)
-        if not (compare or columns):
+        defaults = self.claims and terms and re.search(r"默认|缺省", self.question)
+        timeouts = self.manual and re.search(r"超时|timeout", self.question, re.I) and re.search(
+            r"下游|HTTP|网页|requests", self.question, re.I
+        )
+        if not (compare or columns or defaults or timeouts):
             return
         candidates = []
-        for key, chosen in self.selected.items():
+        selected = self.selected.copy()
+        if self.manual and (columns or timeouts):
+            versions = {
+                self.entries[key]["citation"].get("source_version_id")
+                for line in self.emitted for key, _ in self.witnesses.get(line, ())
+            }
+            for key, entry in self.delivered.items():
+                version = entry.get("citation", {}).get("source_version_id")
+                if version and version in versions:
+                    selected.setdefault(key, set())
+        for key, chosen in selected.items():
             entry = self.delivered.get(key, {})
             if entry.get("kind") != "document":
                 continue
@@ -812,9 +946,13 @@ class GroundedAnswer:
                 if not re.fullmatch(rf"{re.escape(key)}\.[1-9]\d{{0,2}}", label):
                     continue
                 number = int(label.split(".")[-1])
-                if not any(abs(number - n) <= 1 for n in chosen):
+                if chosen and not any(abs(number - n) <= 1 for n in chosen):
                     continue
-                if compare and (example := manual_terms.argument_example(quote, terms)):
+                if timeouts and (example := claim_binding.timeout_example(quote)):
+                    candidates.append([key, number, example])
+                if chosen and compare and (example := manual_terms.argument_example(quote, terms)):
+                    candidates.append([key, number, example])
+                if chosen and defaults and (example := claim_binding.default_example(quote, terms)):
                     candidates.append([key, number, example])
                 if columns:
                     names = manual_terms.column_names(quote)
@@ -844,8 +982,53 @@ class GroundedAnswer:
                 count += 1
                 yield "\n\n" + text
 
+    def _extra_check(self, visible):
+        if self.definitions and (text := manual_definitions.check(self.question, visible)):
+            return text
+        return answer_balance.extra_check(self.question, visible)
+
+    def _remaining_scope(self):
+        """Take only directly supported details and neutral checks, after the original body ends."""
+        visible = "\n".join(sorted(self.emitted))
+        if self.checks < 2 and len(self.emitted) < MAX_RECORDS:
+            extra = self._extra_check(visible)
+            if extra and (text := self._render(["CHECK", "核对" + extra])) and text not in self.emitted:
+                self.emitted.add(text)
+                self.checks += 1
+                yield "\n\n" + text
+        if len(self.emitted) >= MAX_RECORDS or not self.has_evidence:
+            return
+        if self.definitions:
+            added = 0
+            for item in manual_definitions.lookup(self.question, self.delivered, visible):
+                if (text := self._render(item)) and text not in self.emitted:
+                    self.emitted.add(text)
+                    self.mentioned.update(answer_scope.names(item[-1]))
+                    yield "\n\n" + text
+                    added += 1
+                    if len(self.emitted) >= MAX_RECORDS:
+                        return
+                    if added == 2:
+                        break
+        for key, entry in self.delivered.items():
+            if entry.get("kind") != "document":
+                continue
+            for label, quote in entry["citation"].get("passages", {}).items():
+                if not re.fullmatch(rf"{re.escape(key)}\.[1-9]\d{{0,2}}", label):
+                    continue
+                fact = answer_balance.extract(self.question, quote, visible)
+                if fact and (text := self._render([key, int(label.split(".")[1]), fact])) and text not in self.emitted:
+                    self.emitted.add(text)
+                    yield "\n\n" + text
+                    return
+
     def _missing_samples(self):
-        if self.fields and not self.diagnostic and self.emitted:
+        named_default = self.definitions and re.search(r"默认|缺省", self.question) and self.subjects
+        if named_default and self.emitted and not self.diagnostic:
+            yield from self._manual_fields()
+        if self.balanced and self.emitted and self.chinese and not self.diagnostic:
+            yield from self._remaining_scope()
+        if self.fields and not self.diagnostic and self.emitted and not named_default:
             yield from self._manual_fields()
         if self.indexed and not self.diagnostic and self.emitted:
             cited = {key for group in self.witnesses.values() for key, _ in group}

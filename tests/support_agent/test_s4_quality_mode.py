@@ -252,7 +252,7 @@ async def test_catalog_uses_one_decision_and_resumes_without_replanning():
     assert [q for _, q, _ in agent.retrieval.calls] == QUERIES
     assert all(opts["limit"] == 6 and opts["include_titles"] for _, _, opts in agent.retrieval.calls)
     assert final["steps"] == 5 and final["tool_calls"] == 4
-    assert final["grounded_format"] == "support-grounded-v9.2"
+    assert final["grounded_format"] == "support-grounded-v13"
     assert CLAIM in final["result"]["answer"]
     assert sum(k == "decision" for k, _ in events) == 5
     assert all(v["total_sizing_tokens"] <= 12000 for k, v in events if k == "context.built")

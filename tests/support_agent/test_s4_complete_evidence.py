@@ -39,7 +39,7 @@ def sample(tool, stamp=OBSERVED, ref="obs"):
     return row
 
 
-def renderer(row, *, prior=None, question="对比两次日志中超时的处理阶段", strict=True):
+def renderer(row, *, prior=None, question="对比两次日志中超时的处理阶段", strict=True, claims=False):
     entry = {k: row[k] for k in ("environment_id", "observed_at", "tool_name", "observation_id")}
     entry.update(kind="runtime", id="O1")
     data = {
@@ -50,6 +50,7 @@ def renderer(row, *, prior=None, question="对比两次日志中超时的处理�
         data["provided_history"] = prior
     return GroundedAnswer(
         json.dumps(data), [entry], quality=True, planned=True, conditional=True, complete=strict,
+        indexed=claims, publish=claims, fields=claims, claims=claims, manual=claims,
     )
 
 

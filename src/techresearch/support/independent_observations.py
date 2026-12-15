@@ -16,7 +16,7 @@ def _instant(value):
     return datetime.fromisoformat(value) if valid_time(value) else None
 
 
-def independent_events(row, context):
+def independent_events(row, context, *, phases=None):
     """Accept only explicitly unassociated probes in the authorized log window."""
     args = row.get("arguments") or {}
     window = context.get("time_range") or {}
@@ -58,7 +58,10 @@ def independent_events(row, context):
             matched.add((when, stamp, _PROBES[tag]))
     if not matched:
         return []
-    shown = "、".join(f"{stamp} {label}" for _, stamp, label in sorted(matched)[:4])
+    visible = sorted(matched)[:4]
+    if phases is not None:
+        phases.update(label for _, _, label in visible)
+    shown = "、".join(f"{stamp} {label}" for _, stamp, label in visible)
     return [f"独立探测记录包括 {shown}。这些事件没有任务编号，不能归到某次业务操作"]
 
 
