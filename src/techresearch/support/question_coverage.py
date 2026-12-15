@@ -1,0 +1,133 @@
+"""Find unanswered parts of a manual question from visible lines and delivered definitions."""
+
+import re
+from collections import defaultdict
+from dataclasses import dataclass
+
+from .passages import passage_span
+from .semantic_evidence import Fact, Verdict, assignments, facts, sections
+
+
+@dataclass(frozen=True)
+class Definition:
+    key: str
+    first: int
+    last: int
+    facts: tuple[Fact, ...]
+
+    def item(self, text):
+        if self.first == self.last:
+            return [self.key, self.first, text]
+        return [self.key, self.first, self.last, text]
+
+
+def definitions(entries, delivered, subjects):
+    """Only read ranges that can be cited. Never join hits, versions or nonadjacent passages."""
+    for key, packet in delivered.items():
+        entry = entries.get(key)
+        if not entry or entry["kind"] != "document":
+            continue
+        passages = packet["citation"].get("passages", {})
+        for first in range(1, len(passages) + 1):
+            head = passages.get(f"{key}.{first}", "")
+            headings = {name for name, _ in sections(head) if name in subjects}
+            if not headings:
+                continue
+            for last in (first + 1, first):
+                span = passage_span(entry, packet, first, last, grouped=True)
+                if not span:
+                    continue
+                quote = entry["citation"]["quote"][slice(*span)]
+                for subject, body in sections(quote):
+                    if subject in headings:
+                        yield Definition(key, first, last, tuple(facts(subject, body)))
+                break
+
+
+def missing_facts(question, entries, delivered, visible):
+    defaults = bool(re.search("默认|缺省", question))
+    thresholds = bool(re.search("分别|根据|单位|上限|阈值|限制|轮换", question))
+    if not defaults and not thresholds:
+        return
+    subjects = dict.fromkeys(re.findall(r"[A-Za-z][A-Za-z0-9_]+", question))
+    available = defaultdict(list)
+    for definition in definitions(entries, delivered, subjects):
+        for fact in definition.facts:
+            available[fact].append(definition)
+    shown = set(assignments(re.sub(r" \[D\d+\]", "", visible)))
+    for fact, sources in available.items():
+        if fact.check(available) is not Verdict.SUPPORTED:
+            continue
+        subject = fact.subject
+        if fact.relation == "default" and defaults and fact not in shown:
+            value = {"none": "None", "true": "True", "false": "False", "no limit": "无上限"}.get(
+                fact.value, fact.value
+            )
+            text = f"{subject} 的默认值为 {value}"
+            # A null marker on its own does not define the effective behavior.
+            for source in sources:
+                for mode in source.facts:
+                    if (
+                        mode.relation == "compression"
+                        and mode.check(available) is Verdict.SUPPORTED
+                    ):
+                        action = "未压缩" if mode.value == "uncompressed" else "压缩"
+                        yield source.item(f"{text}，默认发送{action}消息")
+                        break
+                else:
+                    continue
+                break
+            else:
+                yield sources[-1].item(text)
+        if (
+            fact.relation == "threshold"
+            and thresholds
+            and not any(
+                subject in line and "内存" in line and re.search("常驻|驻留|用量", line)
+                for line in visible.splitlines()
+            )
+        ):
+            yield sources[-1].item(f"{subject} 按{fact.value}，超过上限后更换进程")
+
+
+@dataclass(frozen=True)
+class Comparison:
+    intent: tuple[str, ...]
+    required: tuple[str, ...]
+    check: str
+
+    def missing(self, question, visible):
+        return all(re.search(pattern, question, re.I) for pattern in self.intent) and not all(
+            re.search(pattern, visible, re.I) for pattern in self.required
+        )
+
+
+_COMPARISONS = (
+    Comparison(
+        ("队列|路由|routing_key", "两端|发送端|生产者|发布端|消费端"),
+        ("交换机|exchange", "绑定|routing_key|路由键", "订阅|消费队列"),
+        "发送端的目标队列、交换机和路由键与消费端实际订阅的队列及绑定关系是否一致",
+    ),
+    Comparison(
+        ("连接|监听", "端口|port|listen_addresses", "对照|排查|比对|远程"),
+        ("客户端.{0,20}(?:目标|地址|主机)", "端口|port"),
+        "客户端连接目标的主机、解析地址和端口是否与服务端实际监听的地址及端口一致",
+    ),
+    Comparison(
+        ("慢|延迟|时延|耗时", "归因|造成|导致|引起|责任", "操作|变更|发布|部署"),
+        ("样本|耗时记录", "操作记录|变更记录|审计日志"),
+        "同一环境和时段的慢请求原始耗时样本、操作记录与变更时间线，若有变更再对比前后耗时",
+    ),
+)
+
+
+def missing_check(question, visible):
+    return next((item.check for item in _COMPARISONS if item.missing(question, visible)), None)
+
+
+def assumes_record(text):
+    return bool(
+        re.search(
+            r"(?:这份|该|上述|本次)(?:失败|异常|超时|缺失)(?:的)?(?:归档|日志|记录|样本)", text
+        )
+    )

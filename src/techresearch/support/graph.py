@@ -377,7 +377,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if getattr(config, "support_quality_mode", False) is True:
             answer_format = grounded_answer.QUALITY_FORMAT
             if callable(getattr(engine.retrieval, "titles", None)):
-                answer_format = grounded_answer.DEFINITION_FORMAT
+                answer_format = grounded_answer.SEMANTIC_FORMAT
                 if (not cancelled() and planning and getattr(engine, "grounded_answers", False)
                         and effective == "hybrid_rerank" and not engine.allowed_tools
                         and policy is None and hint is None and tools >= 4 and steps >= 5
@@ -1027,21 +1027,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if saved is None:
             async def compose():
                 source = engine.provider.stream_text(compose_system, built.prompt)
-                renderer = grounded_answer.GroundedAnswer(
-                    built.prompt, actual_catalog, sourced=sourced, scoped=scoped,
-                    observed=answer_format in grounded_answer.WITH_OBSERVATIONS,
-                    coverage=answer_format in grounded_answer.WITH_COVERAGE,
-                    quality=answer_format in grounded_answer.WITH_QUALITY,
-                    planned=answer_format in grounded_answer.WITH_PLANNING,
-                    conditional=answer_format in grounded_answer.WITH_CONDITIONS,
-                    complete=answer_format in grounded_answer.WITH_BRIEF,
-                    indexed=answer_format in grounded_answer.WITH_INDEX,
-                    publish=answer_format in grounded_answer.WITH_PUBLICATION,
-                    fields=answer_format in grounded_answer.WITH_FIELDS,
-                    claims=answer_format in grounded_answer.WITH_CLAIMS,
-                    manual=answer_format in grounded_answer.WITH_MANUAL,
-                    balanced=answer_format in grounded_answer.WITH_BALANCE,
-                    definitions=answer_format == grounded_answer.DEFINITION_FORMAT,
+                renderer = grounded_answer.GroundedAnswer.from_format(
+                    built.prompt, actual_catalog, answer_format,
                 ) if grounded else None
                 if plan is not None:
                     source = render_task_answer(source, plan)
