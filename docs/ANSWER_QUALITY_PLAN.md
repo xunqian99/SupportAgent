@@ -1,6 +1,27 @@
 # SupportAgent 回答质量优化方案
 
-第十二轮在原 60 题中严格通过 51 题，达到 [PRD 5.102](PRD.md) 的 85% 目标。复测 12 道追加题通过 9 题。见[实测报告与失分原因](ANSWER_QUALITY_RESULTS.md)和[第九至十二轮及追加题逐题数据](answer-quality-strict.csv)。两组题目均已曝光，正式人工验收仍待进行。
+第十六轮在原 60 题中严格通过 55 题，达到 [PRD 5.106](PRD.md) 的 90% 目标。复测 12 道追加题通过 6 题，比第十二轮少 3 题。见[实测报告与失分原因](ANSWER_QUALITY_RESULTS.md)和[第十三至十六轮及追加题逐题数据](answer-quality-definitions.csv)。题目均已曝光，AI 复核，未进行正式人工验收。
+
+## 第十三至十六轮的改进顺序
+
+| 阶段 | 主要改动 | 原题实测 |
+|---|---|---|
+| 第十三轮 v10 | [逐项绑定证据](../src/techresearch/support/claim_binding.py)，保留相邻标题、事件签名和顺序。区分独立超时探测和任务阶段 | 42/60，保留 2 次无结果的失败 |
+| 第十四轮 v11 | [手册核查](../src/techresearch/support/manual_terms.py)区分可核实的字段、配置、应用条件和检查建议，逐字核对时间 | 47/60，诊断 23/24 |
+| 第十五轮 v12 | [分配回答篇幅](../src/techresearch/support/answer_balance.py)，控制旁支事实数量，给适用限制和下一步核对留出空间。针对跨平台限制和归档记录分开检索 | 48/60，文档 27/36 |
+| 第十六轮 v13 | [原文定义](../src/techresearch/support/manual_definitions.py)限定在已送达的段落中，核实配置名、统计视图和快照时点，拒绝缺少证据的故障前提 | 55/60，文档 31/36，诊断 24/24 |
+
+### 可复查的瓶颈
+
+第十六轮五道失分题的参考片段全部送达。可先查看逐题数据中 `delivered` 和 `refs` 是否一致，再看正文是否保留了对应要点、完整引文和必要限定。检索覆盖与最终严格通过分别统计。保持前一轮的输入和草稿，使用第十六轮渲染逻辑[回放](../artifacts/support-agent/S6/definition-preview-1215/retained-lines.json)，60 份中有 14 份正文或引文发生变化。此对照只检查发布流程，不替代重新生成。
+
+还需要单独验证未参与开发的手册问题。当前术语和定义提取依赖手册措辞。对同一个意思，英文否定条件、标题跨段或只给示例时，模型可能选择错误范围，程序也可能删掉正确事实。下一步优先检查“直到所有服务器提交才算完成”等条件、带单位的参数定义及监控命令返回值。应在再次调整规则前冻结一批独立问题和人工参考，避免继续只向已知题适配。
+
+### 第十六轮工程验证
+
+代码提交 `236ebcd`。相关测试通过 615 项及 9 个子测试。Windows 全量测试耗时 619.91 秒，5,422 项及 36 个子测试通过，5 条 Alembic 弃用警告。跳过的 18 项均在 [Linux 补测](../artifacts/support-agent/S6/definitions-linux-1215/support-native-46f0a1ce8c.json)通过，有 3 条 jieba 警告。Ruff 检查通过。临时测试容器已移除。
+
+两批最终实测和 Linux 补测核对了相同的 118 份 Python 源文件。[逐题明细](answer-quality-definitions.csv)中的 252 条结果与各轮封存的答案、复核记录和指标一致。另保存了[追加题固定草稿对照](../artifacts/support-agent/S6/definition-replay-extra-1215/retained-lines.json)，用于检查同步等待条件被误删的原因。
 
 ## 第九至十二轮的改进顺序
 
@@ -22,7 +43,7 @@
 ### 启用和回退
 
 1. 沿用现有索引。需有模型和重排权限，确认当前账户的标题、资料片段适合交给配置的模型服务。文档提要最多增加一次结构化调用，不扩大 12 步、20 次工具调用和单次 12,000 tokens 的输入限制。新请求预算不足时跳过提要。
-2. 等当前聊天运行结束，在本机配置 `SUPPORT_QUALITY_MODE=true`，通过 `docker compose up -d --build --no-deps worker` 更新 Worker。使用带资料标题的检索服务时，新高质量回答的 `context.built` 事件应包含 `compose_format=support-grounded-v9.2`。检查 `purpose=document_brief` 和正文事件的 `outline_included` 可区分核对过提要与实际采用提要。
+2. 等当前聊天运行结束，在本机配置 `SUPPORT_QUALITY_MODE=true`，通过 `docker compose up -d --build --no-deps worker` 更新 Worker。使用带资料标题的检索服务时，新高质量回答的正文 `context.built` 事件应包含 `compose_format=support-grounded-v13`。检查 `purpose=document_brief` 和正文事件的 `outline_included` 可区分核对过提要与实际采用提要。
 3. 恢复原配置时改回 `SUPPORT_QUALITY_MODE=false` 并更新 Worker。旧运行继续使用原协议。当前评测只用隔离配置，未修改本机默认环境。
 
 ### 回归与下一轮验证
