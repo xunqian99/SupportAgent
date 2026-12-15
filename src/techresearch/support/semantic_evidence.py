@@ -105,6 +105,9 @@ _DURATION = re.compile(
 _DURATION_SOURCE = re.compile(
     rf"({_NAME}) defaults to (\d{{1,8}}) (millisecond|second|minute|hour|day)s?"
 )
+_DURATION_FOR = re.compile(
+    rf"The default is (\d{{1,8}}) (millisecond|second|minute|hour|day)s? for ({_NAME})"
+)
 _DURATION_SECTION = re.compile(
     r"Default: (?:Expire after )?(\d{1,8}) (millisecond|second|minute|hour|day)s?\.(?=\s|$)"
 )
@@ -121,6 +124,8 @@ def _relations(sentence):
         yield Fact(m[1], "supports", "no" if m[2] else "yes", m[3])
     elif m := _DURATION_SOURCE.fullmatch(sentence):
         yield Fact(m[1], "duration", m[2] + _TIME_UNITS[m[3]])
+    elif m := _DURATION_FOR.fullmatch(sentence):
+        yield Fact(m[3], "duration", m[1] + _TIME_UNITS[m[2]])
     elif m := _DURATION.fullmatch(sentence):
         yield Fact(m[1], "duration", m[2] + m[3])
 
