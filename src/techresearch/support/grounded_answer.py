@@ -13,6 +13,7 @@ from . import (
     manual_definitions,
     manual_terms,
     question_coverage,
+    section_context,
     semantic_evidence,
 )
 from .answer_observations import RuntimeEvidence
@@ -39,7 +40,9 @@ BALANCED_FORMAT = "support-grounded-v12"
 DEFINITION_FORMAT = "support-grounded-v13"
 SEMANTIC_FORMAT = "support-grounded-v14"
 RELATION_FORMAT = "support-grounded-v15"
-WITH_DEFINITIONS = (DEFINITION_FORMAT, SEMANTIC_FORMAT, RELATION_FORMAT)
+SECTION_FORMAT = "support-grounded-v16"
+WITH_RELATIONS = (RELATION_FORMAT, SECTION_FORMAT)
+WITH_DEFINITIONS = (DEFINITION_FORMAT, SEMANTIC_FORMAT, *WITH_RELATIONS)
 WITH_BALANCE = (BALANCED_FORMAT, *WITH_DEFINITIONS)
 WITH_MANUAL = (MANUAL_FORMAT, *WITH_BALANCE)
 WITH_CLAIMS = (CLAIM_FORMAT, *WITH_MANUAL)
@@ -314,7 +317,7 @@ _CLOCK = re.compile(
 def _document(
     entry, fragment, statement, *, last=None, delivered=None, grouped=False, headers=None, planned=False,
     complete=False, publish=False, fields=False, claims=False, manual=False, balanced=False, definitions=False,
-    semantic=False,
+    semantic=False, heading_names=(),
 ):
     citation = entry["citation"]
     text = citation.get("quote", "")
@@ -370,6 +373,7 @@ def _document(
         if not manual_terms.units_match(statement, text[a:b]):
             return None
     missing = _markers(statement) - _markers(text[a:b])
+    missing.difference_update(heading_names)
     if publish and "1" in missing and re.search(
         r"\b(?:value to(?: be)?|set to|reserve|limit of|at most)\s+one\b", text[a:b], re.I
     ) and (re.search(r"(?:取|设为|保留|限为)\s*1(?![.\d])", statement)
@@ -447,7 +451,7 @@ def _without_example(item):
 
 class GroundedAnswer:
     @classmethod
-    def from_format(cls, prompt, catalog, version):
+    def from_format(cls, prompt, catalog, version, *, boundaries=()):
         """Use the checkpoint's contract for both live rendering and offline replay."""
         return cls(
             prompt, catalog, sourced=version in WITH_TITLES, scoped=version in WITH_SCOPE,
@@ -457,14 +461,14 @@ class GroundedAnswer:
             indexed=version in WITH_INDEX, publish=version in WITH_PUBLICATION,
             fields=version in WITH_FIELDS, claims=version in WITH_CLAIMS,
             manual=version in WITH_MANUAL, balanced=version in WITH_BALANCE,
-            definitions=version in WITH_DEFINITIONS, semantic=version in (SEMANTIC_FORMAT, RELATION_FORMAT),
-            relations=version == RELATION_FORMAT,
+            definitions=version in WITH_DEFINITIONS, semantic=version in (SEMANTIC_FORMAT, *WITH_RELATIONS),
+            relations=version in WITH_RELATIONS, sections=version == SECTION_FORMAT, boundaries=boundaries,
         )
 
     def __init__(self, prompt, catalog, *, sourced=True, scoped=True, observed=True, coverage=True,
                  quality=False, planned=False, conditional=False, complete=False, indexed=False,
                  publish=False, fields=False, claims=False, manual=False, balanced=False, definitions=False,
-                 semantic=False, relations=False):
+                 semantic=False, relations=False, sections=False, boundaries=()):
         packet = json.loads(prompt)
         self.sourced = sourced
         self.scoped = sourced and scoped
@@ -508,6 +512,8 @@ class GroundedAnswer:
         self.diagnostic = self.quality and bool(self.runtime or packet.get("provided_evidence"))
         self.semantic = self.definitions and semantic and not self.diagnostic
         self.relations = self.semantic and relations
+        self.sections = self.relations and sections
+        self.boundaries = frozenset(boundaries)
         self.hints = packet.get("limits", {}).get("brief", {}) if self.relations else None
         self.manual_count = 0
         self.private = set(private_values(packet)) if sourced else set()
@@ -610,6 +616,8 @@ class GroundedAnswer:
             return True
         title = self.delivered.get(key, {}).get("citation", {}).get("title")
         if self.semantic:
+            if self.sections and not section_context.preserves_scope(statement, witness["quote"]):
+                return False
             statement = semantic_evidence.normalize_wait(statement, witness["quote"])
             if not statement:
                 return False
@@ -691,6 +699,14 @@ class GroundedAnswer:
             if self.scoped and not answer_scope.document_in_scope(statement, chinese=self.chinese):
                 return None
             headers = []
+            heading = None
+            if self.sections and type(fragment) is int and not end:
+                if fragment == 1:
+                    heading = section_context.heading_for(
+                        key, self.entries, self.delivered, self.boundaries, statement, self.question,
+                    )
+                source = self.delivered.get(key, {}).get("citation", {}).get("passages", {})
+                statement = section_context.literal_behavior(statement, source.get(f"{key}.{fragment}", ""))
             schemes = []
             if self.coverage and "://" in statement:
                 schemes = re.findall(r"(?<![a-zA-Z0-9_-])(?:redis|rediss)://", statement)
@@ -707,6 +723,7 @@ class GroundedAnswer:
                 delivered=self.delivered.get(key),
                 grouped=self.coverage,
                 headers=headers,
+                heading_names=heading.names if heading else (),
                 planned=self.planned, complete=self.complete, publish=self.publish, fields=self.fields,
                 claims=self.claims, manual=self.manual, balanced=self.balanced, definitions=self.definitions,
                 semantic=self.semantic,
@@ -739,8 +756,17 @@ class GroundedAnswer:
                                 statement = subject + " " + statement[2:]
                             else:
                                 statement = f"关于 {subject}，{statement}"
-                line = f"{statement.rstrip('。')} [{key}]。"
-                self.witnesses.setdefault(line, [(key, s) for s in [*headers, witness]])
+                evidence = [(key, s) for s in headers]
+                if heading:
+                    evidence.append((heading.key, heading.span))
+                if self.sections and type(fragment) is int and not headers:
+                    previous = section_context.antecedent(entry, self.delivered[key], fragment, witness)
+                    if previous:
+                        evidence.append((key, previous))
+                evidence.append((key, witness))
+                labels = "".join(f"[{label}]" for label in dict.fromkeys(k for k, _ in evidence))
+                line = f"{statement.rstrip('。')} {labels}。"
+                self.witnesses.setdefault(line, evidence)
                 return line
         if len(parts) == 1 and isinstance(parts[0], str):
             text = parts[0]
@@ -827,7 +853,7 @@ class GroundedAnswer:
             if self.manual_count >= 5 and (self.manual_count >= 6 or not answer_balance.is_exception(item)):
                 return True
             if self.manual_count == 4 and any(
-                answer_balance.extract(self.question, span["quote"], "\n".join(sorted(self.emitted)))
+                answer_balance.extract(self.question, span["quote"], "\n".join(sorted(self.emitted)), focused=self.sections)
                 for line in self.emitted for _, span in self.witnesses.get(line, ())
             ):
                 return True
@@ -1023,13 +1049,15 @@ class GroundedAnswer:
                 yield "\n\n" + text
 
     def _extra_check(self, visible):
+        if self.sections and (text := question_coverage.measurement_check(self.question, visible)):
+            return text
         if self.relations and (text := question_coverage.guided_check(self.question, self.hints, visible)):
             return text
         if self.semantic and (text := question_coverage.missing_check(self.question, visible)):
             return text
         if self.definitions and (text := manual_definitions.check(self.question, visible)):
             return text
-        return answer_balance.extra_check(self.question, visible)
+        return answer_balance.extra_check(self.question, visible, focused=self.sections)
 
     def _remaining_scope(self):
         """Take only directly supported details and neutral checks, after the original body ends."""
@@ -1060,7 +1088,7 @@ class GroundedAnswer:
             for label, quote in entry["citation"].get("passages", {}).items():
                 if not re.fullmatch(rf"{re.escape(key)}\.[1-9]\d{{0,2}}", label):
                     continue
-                fact = answer_balance.extract(self.question, quote, visible)
+                fact = answer_balance.extract(self.question, quote, visible, focused=self.sections)
                 if fact and (text := self._render([key, int(label.split(".")[1]), fact])) and text not in self.emitted:
                     self.emitted.add(text)
                     yield "\n\n" + text
@@ -1073,6 +1101,7 @@ class GroundedAnswer:
             for item in question_coverage.missing_facts(
                 self.question, self.entries, self.delivered, visible,
                 witnesses=self.witnesses if self.relations else None,
+                sections=self.sections,
             ):
                 if len(self.emitted) >= MAX_RECORDS or added == 2:
                     break

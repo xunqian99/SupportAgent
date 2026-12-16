@@ -111,16 +111,19 @@ _CHECKS = (
 )
 
 
-def extra_check(question, visible):
+def extra_check(question, visible, *, focused=False):
     for topic, coverage, checks in _CHECKS:
+        if focused and coverage=="对账" and not re.search("故障|丢失|完整|损坏|恢复|核验",question):
+            continue
         if re.search(topic, question, re.I) and not re.search(coverage, visible, re.S):
             return checks
     return None
 
 
-def extract(question, quote, visible):
+def extract(question, quote, visible, *, focused=False):
     """Read a prerequisite or structured transport flags, never a raw value from a draft."""
-    if re.search(r"备份|backup", question, re.I) and "增量" not in visible:
+    needs_prerequisite = not focused or re.search("增量|限制|条件|恢复|还原|边界|完整|依赖",question)
+    if needs_prerequisite and re.search(r"备份|backup", question, re.I) and "增量" not in visible:
         dependency = re.search(
             r"\bincremental backup (?:cannot|can't) be used directly[;.,]\s*(?:instead,? )?"
             r"(pg_[a-z_]{3,32}) must first be used to combine (?:it|the backup) with (?:the )?"

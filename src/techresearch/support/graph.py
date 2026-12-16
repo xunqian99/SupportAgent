@@ -377,7 +377,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if getattr(config, "support_quality_mode", False) is True:
             answer_format = grounded_answer.QUALITY_FORMAT
             if callable(getattr(engine.retrieval, "titles", None)):
-                answer_format = grounded_answer.RELATION_FORMAT
+                answer_format = grounded_answer.SECTION_FORMAT
                 if (not cancelled() and planning and getattr(engine, "grounded_answers", False)
                         and effective == "hybrid_rerank" and not engine.allowed_tools
                         and policy is None and hint is None and tools >= 4 and steps >= 5
@@ -953,6 +953,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                 compose_system = evidence_brief.MANUAL_DOCUMENT + manual_terms.review_focus(state["question"])
                 if answer_format in grounded_answer.WITH_BALANCE:
                     compose_system += evidence_brief.BALANCE
+                if answer_format == grounded_answer.SECTION_FORMAT:
+                    compose_system += evidence_brief.COVER_SUBQUESTIONS
             elif answer_format in grounded_answer.WITH_INDEX and not diagnostic:
                 compose_system = evidence_brief.FOCUSED_DOCUMENT + manual_terms.focus(state["question"])
             elif answer_format in grounded_answer.WITH_BRIEF:
@@ -987,8 +989,11 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             evidence_context=policy.prompt_context(coverage["coverage_scope"], state["observations"], None,
                                                     compose=True) if policy is not None else None,
         )
+        boundaries = set()
+        section_context = grounded and answer_format == grounded_answer.SECTION_FORMAT and not diagnostic
         entries, gaps, selection = await asyncio.to_thread(
             catalog().build_with_audit, state["observations"], state["confirmed_context"],
+            **({"boundaries": boundaries} if section_context else {}),
         )
         built = builder.build_compose(**inputs, evidence_catalog=entries, numbered_passages=numbered)
         steps = state["steps"]
@@ -1028,7 +1033,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             async def compose():
                 source = engine.provider.stream_text(compose_system, built.prompt)
                 renderer = grounded_answer.GroundedAnswer.from_format(
-                    built.prompt, actual_catalog, answer_format,
+                    built.prompt, actual_catalog, answer_format, boundaries=boundaries,
                 ) if grounded else None
                 if plan is not None:
                     source = render_task_answer(source, plan)

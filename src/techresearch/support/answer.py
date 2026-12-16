@@ -62,6 +62,14 @@ COMPOSE_SYSTEM = (
     "排除项保持范围一致。未明确排除就写尚不能排除，不能同时写无其它原因又保留未排除路径。"
 )
 
+class _VerifiedSources(dict):
+    """Supplement the lookup without adding private source metadata to hits."""
+
+    def __init__(self):
+        super().__init__()
+        self.boundaries = set()
+
+
 class SupportEvidenceCatalog:
     def __init__(self, sessions, owner_id):
         self.sessions, self.owner_id = sessions, owner_id
@@ -94,7 +102,9 @@ class SupportEvidenceCatalog:
             ).all()
 
         # Release the connection before file I/O. Keep only the relevant spans of each file.
-        sources = {}
+        from .section_context import verified_breaks
+
+        sources = _VerifiedSources()
         for _, group in groupby(rows, attrgetter("artifact_id")):
             chunks = list(group)
             artifact = chunks[0]
@@ -110,14 +120,18 @@ class SupportEvidenceCatalog:
                 continue
             for chunk in chunks:
                 sources[chunk.chunk_id] = (chunk, body[chunk.start:chunk.end])
+            sources.boundaries.update(verified_breaks(body, artifact.version_id, artifact.artifact_id, chunks))
         return sources
 
-    def _document_validator(self, citations):
+    def _document_validator(self, citations, boundaries=None):
         # Component validators can override the single-hit hook. Never carry a lookup
         # over to another build or to the independent check after generation.
         if self.sessions is None:
             return self._document
-        return partial(self._document, sources=self._document_sources(citations))
+        sources = self._document_sources(citations)
+        if boundaries is not None and isinstance(sources, _VerifiedSources):
+            boundaries.update(sources.boundaries)
+        return partial(self._document, sources=sources)
 
     def _document(self, hit, *, sources=None):
         citation = hit.get("citation", {})
@@ -181,11 +195,11 @@ class SupportEvidenceCatalog:
         identity["quote_sha256"] = hashlib.sha256(quote.encode()).hexdigest() if isinstance(quote, str) else None
         return identity
 
-    def build_with_audit(self, observations, context):
+    def build_with_audit(self, observations, context, *, boundaries=None):
         verify = self._document_validator(
-            hit.get("citation") for observation in observations
+            (hit.get("citation") for observation in observations
             if observation.get("observation_id") and observation.get("kind") == "retrieval"
-            for hit in observation.get("hits", []) if isinstance(hit, dict)
+            for hit in observation.get("hits", []) if isinstance(hit, dict)), boundaries
         )
         gaps, placement, batches, adjacent = [], [], [], []
         documents, runtimes = {}, []

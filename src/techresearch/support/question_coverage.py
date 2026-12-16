@@ -66,11 +66,76 @@ def _covered(visible, witnesses, available):
             yield subject, "default"
 
 
-def missing_facts(question, entries, delivered, visible, *, witnesses=None):
+_SETTING_EXAMPLE = re.compile(
+    r"\b(?:via|through|using|with) (?:the )?([a-z][a-z0-9_]+) (?:setting|option)\s*:\s*"
+    r"(?:[a-zA-Z0-9_]+\.)*\1\s*=\s*\{\s*['\"]([a-z][a-z0-9_]{1,63})['\"]\s*:"
+    r"\s*(?:\d{1,12}|True|False|None)\s*\}",
+    re.I,
+)
+
+
+def _setting_keys(question, entries, delivered, visible):
+    """Tie a dictionary key to the named public setting, never publish a literal."""
+    if not re.search(r"配置|入口|设置|参数|选项|键名", question):
+        return
+    candidates = {}
+    for key, packet in delivered.items():
+        entry = entries.get(key)
+        if not entry or entry["kind"] != "document" or f"[{key}]" not in visible:
+            continue
+        parts = packet["citation"].get("passages", {})
+        for first in range(1, len(parts) + 1):
+            for last in (first, first + 1):
+                span = passage_span(entry, packet, first, last, grouped=True)
+                if not span:
+                    continue
+                quote = entry["citation"]["quote"][slice(*span)]
+                example = _SETTING_EXAMPLE.search(quote)
+                if not example:
+                    continue
+                setting, option = example.groups()
+                words = option.replace("_", " ")
+                prefix = entry["citation"]["quote"][: span[0] + example.start()]
+                headings = re.findall(r"(?m)^([^\r\n]+) [¶#][ \t]*\r?$", prefix)
+                if (
+                    not any(
+                        f"[{key}]" in line
+                        and re.search(
+                            rf"(?<![A-Za-z0-9_]){re.escape(setting)}(?![A-Za-z0-9_])", line
+                        )
+                        for line in visible.splitlines()
+                    )
+                    or option in visible
+                    or not headings
+                    or headings[-1].casefold() != words.casefold()
+                    or not re.search(
+                        rf"(?<![A-Za-z0-9_])(?:{re.escape(words)}|{re.escape(option)})(?![A-Za-z0-9_])",
+                        question,
+                        re.I,
+                    )
+                    or re.search(
+                        r"password|token|secret|credential|private|api_key|auth|access_key",
+                        setting + option,
+                        re.I,
+                    )
+                ):
+                    continue
+                candidates.setdefault((setting, option), Definition(key, first, last, ()))
+                break
+    if len(candidates) == 1:
+        (setting, option), source = next(iter(candidates.items()))
+        yield source.item(f"手册示例在 {setting} 中使用的键名为 {option}")
+
+
+def missing_facts(question, entries, delivered, visible, *, witnesses=None, sections=False):
+    if sections:
+        yield from _setting_keys(question, entries, delivered, visible)
     defaults = bool(re.search("默认|缺省", question))
     thresholds = bool(re.search("分别|根据|单位|上限|阈值|限制|轮换", question))
     if witnesses is not None:
-        defaults |= bool(re.search("留空|省略|(?:未|不|没)(?:有)?(?:设|指定|填|配|传|改|动)", question))
+        defaults |= bool(
+            re.search("留空|省略|(?:未|不|没)(?:有)?(?:设|指定|填|配|传|改|动)", question)
+        )
         thresholds |= bool(re.search("比较|区别|差异|替换|封顶|更换|上界", question))
     if not defaults and not thresholds:
         return
@@ -151,6 +216,25 @@ _COMPARISONS = (
 
 def missing_check(question, visible):
     return next((item.check for item in _COMPARISONS if item.missing(question, visible)), None)
+
+
+def measurement_check(question, visible):
+    """Recommend the missing measurement, without inferring an observed result."""
+    if not re.search("无法|不能|不足以|未能|尚无|缺少", visible):
+        return None
+    rate = re.search(r"吞吐|速率|[qt]ps\b", question, re.I) or (
+        re.search("每(?:秒|分钟|小时|天)", question)
+        and re.search("多少|几次|多大|数量|总数|次数|条数|速率", question)
+    )
+    if rate and not re.search("增量|计数差|单位时间|速率指标", visible):
+        return "同一实例和统计范围内两个采样时点的累计计数，排除计数重置后用差值除以时间间隔"
+    if (
+        re.search("重复|多次|重放|重入", question)
+        and re.search("重试|重发|发送|投递|请求|执行|幂等", question)
+        and not ("幂等" in visible and re.search("成功次数|成功记录", visible))
+    ):
+        return "同一业务标识下的各次处理和幂等记录，逐笔比对实际业务流水，统计成功次数"
+    return None
 
 
 def guided_check(question, hints, visible):
