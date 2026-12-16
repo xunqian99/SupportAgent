@@ -50,6 +50,37 @@ class QueryVectorCache:
         vector = _VECTOR.unpack(payload)
         return list(vector) if all(map(math.isfinite, vector)) else None
 
+    @staticmethod
+    def _encode(key, vector):
+        payload = _VECTOR.pack(*vector)
+        return payload + hashlib.sha256(key.encode() + payload).digest()
+
+    async def get_batch(self, keys, embed_missing):
+        """One Redis read, one supplier batch for misses, one expiring pipeline."""
+        try:
+            async with asyncio.timeout(0.25), self._client() as client:
+                values = await client.mget(keys)
+        except (RedisError, OSError, ValueError):
+            record_cache("cache_errors")
+            return await embed_missing(range(len(keys)))
+        vectors = [self._decode(k, v) for k, v in zip(keys, values, strict=True)]
+        missing = [i for i, vector in enumerate(vectors) if vector is None]
+        for vector in vectors:
+            record_cache("cache_misses" if vector is None else "cache_hits")
+        if missing:
+            fresh = await embed_missing(missing)
+            for i, vector in zip(missing, fresh, strict=True):
+                vectors[i] = vector
+            try:
+                async with asyncio.timeout(0.25), self._client() as client:
+                    async with client.pipeline(transaction=False) as writes:
+                        for i in missing:
+                            writes.set(keys[i], self._encode(keys[i], vectors[i]), ex=self.ttl_seconds)
+                        await writes.execute()
+            except (RedisError, OSError, ValueError):
+                record_cache("cache_errors")
+        return vectors
+
     async def get_or_create(
         self, key: str, embed: Callable[[], Awaitable[list[float]]],
     ) -> list[float]:
@@ -69,11 +100,9 @@ class QueryVectorCache:
         # Provider failures must propagate, independently of cache availability.
         record_cache("cache_misses")
         vector = await embed()
-        payload = _VECTOR.pack(*vector)
-        checksum = hashlib.sha256(key.encode() + payload).digest()
         try:
             async with asyncio.timeout(0.25), self._client() as client:
-                await client.set(key, payload + checksum, ex=self.ttl_seconds)
+                await client.set(key, self._encode(key, vector), ex=self.ttl_seconds)
         except (RedisError, OSError, ValueError):
             logger.debug("Query cache write failed")
             record_cache("cache_errors")

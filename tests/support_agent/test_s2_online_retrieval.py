@@ -169,8 +169,9 @@ async def test_redis_expiry_and_cross_client_reuse(session_factory, users):
 
 
 @pytest.mark.skipif(not os.getenv("SUPPORT_TEST_REDIS_URL"), reason="requires an isolated Redis")
+@pytest.mark.parametrize("pipeline", ["legacy", "semantic"])
 def test_worker_reuses_vector_but_reranks_and_verifies_each_time(
-    session_factory, users, tmp_path, monkeypatch, support_worker_sizing_counter,
+    session_factory, users, tmp_path, monkeypatch, support_worker_sizing_counter, pipeline,
 ):
     """Run the production worker entry twice with real PG/Redis and a scripted provider."""
     import asyncio
@@ -180,11 +181,12 @@ def test_worker_reuses_vector_but_reranks_and_verifies_each_time(
     from techresearch.support.events import SupportEventStore
     from techresearch.support.ingestion import IngestionService
 
-    from .test_s4_graph import Provider as Chat
+    from .test_s4_evidence_coverage import Provider as Chat
 
     config = Settings(
         _env_file=None, redis_url=os.environ["SUPPORT_TEST_REDIS_URL"],
         support_query_cache_ttl_seconds=300, support_retrieval_scheme="hybrid_rerank",
+        support_rag_pipeline=pipeline,
     )
     owner = users[0]
     ingest = IngestionService(session_factory, tmp_path, counter=support_worker_sizing_counter)
@@ -195,14 +197,18 @@ def test_worker_reuses_vector_but_reranks_and_verifies_each_time(
         ingest.run(job.id)
         asyncio.run(online.index_version(owner, job.version_id, Provider()))
 
-    provider = Chat([
+    semantic = pipeline == "semantic"
+    actions = [{"intent": "document", "strategy": "direct", "queries": []}] if semantic else [
         {"kind": "retrieve", "query": QUERY, "document_limit": 1},
         {"kind": "finish", "answer": "依据手册。"},
-    ] * 2)
+    ]
+    provider = Chat(actions * 2)
     provider.config = config
     # Return the actual top result using the default answer protocol.
     async def select_result(system, prompt):
-        entry, = json.loads(prompt)["evidence_catalog"]
+        catalog = json.loads(prompt)["evidence_catalog"]
+        assert len(catalog) == (2 if semantic else 1)
+        entry = catalog[0]
         assert "task_routes" in entry["citation"]["passages"][entry["id"] + ".1"]
         yield json.dumps([entry["id"], 1, "手册包含 task_routes"]) + "\nEND"
 
@@ -220,8 +226,13 @@ def test_worker_reuses_vector_but_reranks_and_verifies_each_time(
         assert worker.support_run.run(run_id)["status"] == "completed"
         events = store.events_after(owner, run_id)
         payload = next(item["payload"] for item in events if item["type"] == "retrieval.completed")
-        assert payload["scheme"] == "hybrid_rerank" and payload["count"] == 1
-        assert payload["citations"][0]["quote"] == provider.rerank.await_args.args[1][1]
+        assert payload["scheme"] == "hybrid_rerank" and payload["count"] == (2 if semantic else 1)
+        reranked = provider.rerank.await_args.args[1][1]
+        if semantic:
+            title, reranked = reranked.split("\n")
+            assert title in {"[alpha]", "[beta]"}
+            assert payload["strategy"] == "direct"
+        assert payload["citations"][0]["quote"] == reranked
         answer, = events[-1]["payload"]["citations"]
         assert answer["supporting_quotes"][0]["quote"] == payload["citations"][0]["quote"]
         assert events[-1]["payload"]["tool_calls"] == 1
@@ -230,3 +241,4 @@ def test_worker_reuses_vector_but_reranks_and_verifies_each_time(
         assert metrics["cache_misses"] == 1 - iteration
     provider.embed.assert_awaited_once_with([QUERY])
     assert provider.rerank.await_count == 2
+    assert len(provider.prompts) == 2 * len(actions)

@@ -42,6 +42,11 @@ _LIVE = re.compile(
 )
 
 
+def private_query(text):
+    """The privacy filter is independent of product and intent classification."""
+    return bool(_PRIVATE.search(text))
+
+
 def standalone(state):
     question = state["question"]
     history = state.get("messages") or []

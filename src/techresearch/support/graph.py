@@ -22,6 +22,7 @@ from . import (
     grounded_answer,
     manual_terms,
     query_plan,
+    semantic_rag,
     source_queries,
 )
 from .agent import (
@@ -157,6 +158,8 @@ class SupportGraphState(TypedDict, total=False):
     retrieval_profile_sha256: str | None
     retrieval_scheme: str
     query_plan: dict | None
+    rag_plan: dict | None
+    faq_match: dict
     source_titles: list[str]
     observation_plan: bool
     source_queries: list[str]
@@ -208,6 +211,9 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         return request_hash(retrieval_config)
 
     def check_retrieval_profile(state):
+        if state.get("grounded_format") == grounded_answer.RAG_FORMAT:
+            if engine.allowed_tools or coverage_policy(state)[0] is not None:
+                raise ReActError("资料问答的工具范围已变化，不能继续当前运行")
         saved = state.get("retrieval_profile_sha256")
         effective = state.get("retrieval_scheme", scheme)
         if effective not in ("hybrid", "hybrid_rerank") or (scheme != "auto" and effective != scheme):
@@ -220,6 +226,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
 
     def observation_request(state):
         request = {"action": state["action"]}
+        if state.get("rag_plan"):
+            request.update(rag_plan=state["rag_plan"], retrieval_profile_sha256=state["retrieval_profile_sha256"])
         if state["action"]["kind"] == "finish":
             request.update(neighbors=neighbor_plan(state),
                            retrieval_profile_sha256=state["retrieval_profile_sha256"])
@@ -378,13 +386,24 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         steps, tools = state.get("max_steps", 12), state.get("max_tool_calls", 20)
         if not 1 <= steps <= 12 or not 0 <= tools <= 20:
             raise ReActError("预算超出允许上限")
-        hint = plan(state, tools) if planning and not engine.allowed_tools else None
-        effective = resolve_scheme(scheme, state["question"], hint, has_tools=bool(engine.allowed_tools))
         policy, coverage_identity = coverage_policy(state)
+        semantic = semantic_rag.eligible(engine, config, state, policy)
+        hint = plan(state, tools) if not semantic and planning and not engine.allowed_tools else None
+        if semantic:
+            effective = "hybrid" if scheme == "auto" else scheme
+        else:
+            effective = resolve_scheme(scheme, state["question"], hint, has_tools=bool(engine.allowed_tools))
         answer_format = grounded_answer.COVERAGE_FORMAT
         observation_plan = False
         titles = []
-        if getattr(config, "support_quality_mode", False) is True:
+        faq_match = {}
+        if semantic:
+            answer_format = grounded_answer.RAG_FORMAT
+            if not cancelled() and tools:
+                faq_match = await semantic_rag.faq_lookup(engine, state)
+            if not cancelled() and not faq_match.get("hit") and callable(getattr(engine.retrieval, "titles", None)):
+                titles = source_queries.public_titles(await engine.retrieval.titles(engine.owner_id))
+        elif getattr(config, "support_quality_mode", False) is True:
             answer_format = grounded_answer.QUALITY_FORMAT
             if callable(getattr(engine.retrieval, "titles", None)):
                 answer_format = grounded_answer.AGGREGATE_FORMAT
@@ -416,10 +435,11 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             "retrieval_scheme": effective, "retrieval_profile_sha256": retrieval_profile(effective),
             # Persist the chosen plan itself. Resumes keep it even if the deployment
             # toggle changes, and old checkpoints use their original unplanned path.
-            "query_plan": hint,
-            "source_titles": titles, "source_queries": source_queries.local_queries(state, titles) if titles else [],
+            "query_plan": hint, "rag_plan": None, "faq_match": faq_match,
+            "source_titles": titles,
+            "source_queries": source_queries.local_queries(state, titles) if titles and not semantic else [],
             "observation_plan": observation_plan,
-            "manual_terms": planning and not engine.allowed_tools and policy is None,
+            "manual_terms": not semantic and planning and not engine.allowed_tools and policy is None,
             "status_action": status_action,
             "repeat_guard": getattr(engine, "repeat_guard", False) and policy is None,
             "sampling_stopped": False,
@@ -435,7 +455,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
     def next_decision(state):
         if cancelled() or state.get("stop_reason"):
             return "finalize"
-        if state.get("observation_plan"):
+        if state.get("observation_plan") or (state.get("rag_plan") and state["observations"]):
             return "compose_stream"
         if state.get("status_action") and state["observations"]:
             return "compose_stream"
@@ -500,6 +520,12 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             return {"action": state["status_action"]}
         if engine.counter is None:
             engine.counter = QwenSizingCounter.from_directory(DEFAULT_RESOURCE_DIR)
+        if state.get("grounded_format") == grounded_answer.RAG_FORMAT:
+            update = await semantic_rag.decide(engine, state, dispatch, journal, emit)
+            if scheme == "auto" and update.get("rag_plan", {}).get("queries"):
+                update = {**update, "retrieval_scheme": "hybrid_rerank",
+                          "retrieval_profile_sha256": retrieval_profile("hybrid_rerank")}
+            return update
         policy, _ = coverage_policy(state)
         coverage = await restored_coverage(state, policy)
         evidence_context = policy.prompt_context(coverage["coverage_scope"], state["observations"],
@@ -788,9 +814,11 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                 "count": len(hits), "query": observation["query"], "citations": _public_citations(retained),
             }}
         elif action.kind == "retrieve":
-            search = engine.retrieval.search
+            search = engine.retrieval.search_plan if state.get("rag_plan") else engine.retrieval.search
             effective = state.get("retrieval_scheme", scheme)
             options = retrieval_search_options(search, action.document_limit, scheme=effective)
+            if state.get("rag_plan"):
+                options["plan"] = state["rag_plan"]
             strategy = state.get("search_strategy", "direct")
             if strategy == "catalog":
                 options["include_titles"] = True
@@ -798,6 +826,11 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             async def retrieve():
                 if (metrics := active_metrics.get()) is not None:
                     metrics.strategies[strategy] = metrics.strategies.get(strategy, 0) + 1
+                if (state.get("rag_plan") or {}).get("intent") == "faq":
+                    hit = state["faq_match"]["hit"]
+                    if request_hash(hit) != state["rag_plan"]["hit_sha256"]:
+                        raise ReActError("FAQ 答案与检索计划不一致")
+                    return [hit]
                 return await search(engine.owner_id, action.query, engine.provider, **options)
 
             hits = await dispatch("retrieve", key, {**request, "scope": confirmed, **options}, retrieve)
@@ -813,6 +846,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                     "retained_count": len(retained),
                 },
             }
+            if state.get("rag_plan"):
+                observation["retrieval_strategy"] = strategy
             public = {"type": "retrieval.completed", "payload": {
                 "strategy": strategy,
                 "scheme": effective, "count": len(hits), "query": action.query, "citations": _public_citations(retained),
@@ -929,6 +964,37 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             gaps.append("模型流中断或没有正文")
         return {"content": content, "status": "partial" if gaps else "completed", "gaps": gaps, "message_id": None}
 
+    async def local_answer(state, entries, gaps):
+        """Persist a pre-approved answer or a missing-evidence notice using the normal stream sink."""
+        text = "本轮没有可核验的相关资料，请补充来源或具体版本。"
+        if entries and not gaps:
+            citation = entries[0]["citation"]
+            faq = engine.retrieval.faq
+            chunk = faq.exact(engine.owner_id, state["question"].strip()) if faq else None
+            if chunk == citation["chunk_id"]:
+                current, valid = engine.retrieval.current_answer(engine.owner_id, chunk, citation["quote"].encode())
+                if valid and current["source_version_id"] == citation["source_version_id"]:
+                    text = citation["quote"] + " [D1]"
+                else:
+                    entries = []
+            else:
+                entries = []
+        if not entries or gaps:
+            gaps = [*gaps, text]
+        request = {"local_sha256": request_hash({"text": text, "entries": entries, "gaps": gaps})}
+        key = f"compose.result:{state['steps']}"
+        saved = await asyncio.to_thread(journal.load, key, request) if journal is not None else None
+        if saved is None:
+            async def source():
+                yield text
+
+            saved = (await engine.answer_sink.collect(source()) if engine.answer_sink is not None
+                     else await collect_component(source()))
+            if journal is not None:
+                saved = await asyncio.to_thread(journal.commit, key, request, saved, [])
+        return {"composed": saved, "evidence_catalog": entries, "answer_review": "off",
+                "gaps": [*state["gaps"], *gaps, *saved["gaps"]]}
+
     async def compose_stream(state):
         if cancelled():
             return {"stop_reason": "cancelled"}
@@ -946,6 +1012,9 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                              "message_id": None, "gaps": gaps},
                 "evidence_catalog": valid, "gaps": gaps,
             }
+        if (state.get("rag_plan") or {}).get("intent") == "faq":
+            entries, gaps = await asyncio.to_thread(catalog().build, state["observations"], state["confirmed_context"])
+            return await local_answer(state, entries, gaps)
         if not callable(getattr(engine.provider, "stream_text", None)):
             raise ReActError("供应商未配置回答流接口")
         if engine.counter is None:
@@ -965,7 +1034,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         compose_system = TASK_COMPOSE_SYSTEM if task_mode else COMPOSE_SYSTEM
         if policy is None and not engine.allowed_tools:
             compose_system = DOCUMENT_COMPOSE_SYSTEM
-        grounded = state.get("grounded_answers", False) and not task_mode
+        general = (state.get("rag_plan") or {}).get("intent") == "general"
+        grounded = state.get("grounded_answers", False) and not task_mode and not general
         answer_format = state.get("grounded_format", grounded_answer.FORMAT_VERSION)
         scoped = grounded and answer_format in grounded_answer.WITH_SCOPE
         sourced = grounded and answer_format in grounded_answer.WITH_TITLES
@@ -999,10 +1069,13 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                 compose_system = grounded_answer.numbered_system(diagnostic)
             else:
                 compose_system = grounded_answer.SYSTEM if diagnostic else grounded_answer.DOCUMENT_SYSTEM
+        elif general:
+            compose_system = semantic_rag.GENERAL
         elif state.get("evidence_guidance") and not task_mode:
             compose_system += DOCUMENT_GUIDANCE if not engine.allowed_tools and policy is None else DIAGNOSTIC_GUIDANCE
         inputs = dict(
-            system=compose_system, question=state["question"], messages=state["messages"],
+            system=compose_system, question=state["question"],
+            messages=semantic_rag.safe_history(state["messages"]) if state.get("rag_plan") else state["messages"],
             confirmed_context=state["confirmed_context"], context_revision=state["context_revision"],
             observations=state["observations"], allowed_tools=[], step=state["steps"],
             provided_evidence=state.get("provided_evidence"),
@@ -1029,6 +1102,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             **({"boundaries": boundaries} if section_context else {}),
         )
         built = builder.build_compose(**inputs, evidence_catalog=entries, numbered_passages=numbered)
+        if state.get("rag_plan") and not general and not built.evidence_catalog:
+            return await local_answer(state, [], [*gaps, *built.gaps])
         steps = state["steps"]
         if (grounded and answer_format in grounded_answer.WITH_BRIEF and not diagnostic
                 and state.get("manual_terms") and not engine.allowed_tools and policy is None
@@ -1070,6 +1145,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                 ) if grounded else None
                 if plan is not None:
                     source = render_task_answer(source, plan)
+                elif general:
+                    source = semantic_rag.general_reply(source)
                 elif renderer is not None:
                     source = renderer.stream(source)
                 result = (await engine.answer_sink.collect(source) if engine.answer_sink is not None
@@ -1155,6 +1232,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             if action.get("kind") == "clarify":
                 result.update(status="awaiting_input", question=action["question"])
             elif (action.get("kind") == "finish" or state.get("coverage_abort") or state.get("observation_plan")
+                  or (state.get("rag_plan") and state.get("composed"))
                   or state.get("status_action") or state.get("sampling_stopped")):
                 composed = state["composed"]
                 result.update(status="partial" if gaps or composed["status"] == "partial" else "completed",

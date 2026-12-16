@@ -63,6 +63,7 @@ METRIC_FORMAT = "support-grounded-v29"
 STEP_FORMAT = "support-grounded-v30"
 LOCAL_FORMAT = "support-grounded-v31"
 AGGREGATE_FORMAT = "support-grounded-v32"
+RAG_FORMAT = "support-rag-v1"
 WITH_LOCAL = (LOCAL_FORMAT, AGGREGATE_FORMAT)
 WITH_STEPS = (STEP_FORMAT, *WITH_LOCAL)
 WITH_METRICS = (METRIC_FORMAT, *WITH_STEPS)
@@ -94,7 +95,7 @@ WITH_QUALITY = (QUALITY_FORMAT, *WITH_PLANNING)
 WITH_COVERAGE = (COVERAGE_FORMAT, *WITH_QUALITY)
 WITH_OBSERVATIONS = (OBSERVED_FORMAT, *WITH_COVERAGE)
 WITH_SCOPE = (SCOPED_FORMAT, *WITH_OBSERVATIONS)
-WITH_TITLES = (SOURCED_FORMAT, *WITH_SCOPE)
+WITH_TITLES = (SOURCED_FORMAT, RAG_FORMAT, *WITH_SCOPE)
 WITH_NUMBERS = (NUMBERED_FORMAT, *WITH_TITLES)
 MAX_LINE = 1200
 MAX_RECORDS = 8
@@ -352,10 +353,14 @@ _CLOCK = re.compile(
 )
 
 
+def _identifiers(value):
+    return {word.casefold() for word in re.findall(r"[a-zA-Z][a-zA-Z0-9_]+", value)}
+
+
 def _document(
     entry, fragment, statement, *, last=None, delivered=None, grouped=False, headers=None, planned=False,
     complete=False, publish=False, fields=False, claims=False, manual=False, balanced=False, definitions=False,
-    semantic=False, heading_names=(), binding=None, declarations=False, local=None, clauses=False,
+    semantic=False, heading_names=(), binding=None, declarations=False, local=None, clauses=False, rag=False,
 ):
     citation = entry["citation"]
     text = citation.get("quote", "")
@@ -367,6 +372,8 @@ def _document(
         or citation.get("end", start + len(text)) != start + len(text)
         or not fields and not _displayable(statement)
     ):
+        return None
+    if rag and type(fragment) is not int:
         return None
     if type(fragment) is int:
         span = passage_span(
@@ -453,15 +460,22 @@ def _document(
         for name in re.findall(r"(?<![A-Za-z0-9_])[A-Z][A-Z0-9_]{4,}(?![A-Za-z0-9_])", statement):
             if name not in text[a:b] and name.lower() in text[a:b]:
                 return None
-        components = set(_COMPONENT.findall(text.lower()))
-        if any(
-            name.lower() not in components
-            and not (clauses and citation.get("position_verified") is True
-                     and (name + "S").lower() not in components
-                     and manual_clauses.possessive_operation(name, statement, text[a:b]))
-            for name in _COMPONENT.findall(statement)
-        ):
-            return None
+        if rag:
+            # Bind names to this delivered passage or its actual title. A term in
+            # the user's question or in another hit does not establish attribution.
+            title = (delivered.get("citation") or {}).get("title") or ""
+            if _identifiers(statement) - _identifiers(text[a:b]) - _identifiers(title):
+                return None
+        else:
+            components = set(_COMPONENT.findall(text.lower()))
+            if any(
+                name.lower() not in components
+                and not (clauses and citation.get("position_verified") is True
+                         and (name + "S").lower() not in components
+                         and manual_clauses.possessive_operation(name, statement, text[a:b]))
+                for name in _COMPONENT.findall(statement)
+            ):
+                return None
         if "唯一" in statement and not re.search(r"\bonly\b|\bunique\b|唯一", text[a:b], re.I):
             return None
     if "默认" in statement and not re.search(r"default|默认|unless specified", text[a:b], re.I) and not (
@@ -511,7 +525,7 @@ class GroundedAnswer:
     def from_format(cls, prompt, catalog, version, *, boundaries=()):
         """Use the checkpoint's contract for both live rendering and offline replay."""
         return cls(
-            prompt, catalog, sourced=version in WITH_TITLES, scoped=version in WITH_SCOPE,
+            prompt, catalog, sourced=version in WITH_TITLES, scoped=version in WITH_SCOPE, rag=version == RAG_FORMAT,
             observed=version in WITH_OBSERVATIONS, coverage=version in WITH_COVERAGE,
             quality=version in WITH_QUALITY, planned=version in WITH_PLANNING,
             conditional=version in WITH_CONDITIONS, complete=version in WITH_BRIEF,
@@ -535,8 +549,9 @@ class GroundedAnswer:
                  semantic=False, relations=False, sections=False, intent=False, bound=False,
                  contextual=False, declarations=False, clauses=False, signatures=False, reviewed=False,
                  windows=False, plan=False, field_rows=False, anchors=False, quotes=False,
-                 metrics=False, steps=False, local=False, aggregate=False, boundaries=()):
+                 metrics=False, steps=False, local=False, aggregate=False, boundaries=(), rag=False):
         packet = json.loads(prompt)
+        self.rag = rag
         self.sourced = sourced
         self.scoped = sourced and scoped
         self.observed = self.scoped and observed
@@ -705,7 +720,7 @@ class GroundedAnswer:
                 entry, number, statement, delivered=self.delivered.get(key), grouped=self.coverage,
                 planned=self.planned, complete=self.complete, publish=self.publish, fields=self.fields,
                 claims=self.claims, manual=self.manual, balanced=self.balanced, definitions=self.definitions,
-                semantic=self.semantic,
+                semantic=self.semantic, rag=self.rag,
             )
             if (
                 not witness
@@ -901,7 +916,7 @@ class GroundedAnswer:
                 local=local,
                 planned=self.planned, complete=self.complete, publish=self.publish, fields=self.fields,
                 claims=self.claims, manual=self.manual, balanced=self.balanced, definitions=self.definitions,
-                semantic=self.semantic,
+                semantic=self.semantic, rag=self.rag,
             )
             if witness:
                 scope = witness

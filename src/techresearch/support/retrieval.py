@@ -1,5 +1,6 @@
 """SupportAgent embedding, indexing and evidence-preserving retrieval."""
 
+import hashlib
 import json
 import math
 import re
@@ -12,6 +13,7 @@ from sqlalchemy import String, Text, column, func, select, tuple_, update, value
 from sqlalchemy.orm import load_only
 
 from ..storage import SupportChunk, SupportSource, SupportSourceVersion
+from .faq import ApprovedAnswers
 from .query_cache import QueryVectorCache
 from .run_metrics import record_cache
 
@@ -118,10 +120,12 @@ class SupportRetrievalService:
 
     def __init__(
         self, sessions, *, profile: dict | None = None, query_cache: QueryVectorCache | None = None,
+        faq: ApprovedAnswers | None = None,
     ):
         self.sessions = sessions
         self.profile = validate_embedding_profile(self.profile if profile is None else profile)
         self.query_cache = query_cache
+        self.faq = faq
 
     @classmethod
     def from_config(cls, sessions, config):
@@ -131,7 +135,7 @@ class SupportRetrievalService:
         return cls(sessions, profile={
             "model": config.embedding_model, "dimensions": config.embedding_dimensions,
             "profile_version": "bailian-v1",
-        }, query_cache=cache)
+        }, query_cache=cache, faq=ApprovedAnswers(config) if getattr(config, "support_faq_entries", None) else None)
 
     @staticmethod
     def _validate_provider_profile(provider, profile):
@@ -311,7 +315,7 @@ class SupportRetrievalService:
     @staticmethod
     def _base_query(
         owner_id: str, version_ids: list[str] | None, *, keyword_only: bool = False,
-        profile: dict | None = None,
+        profile: dict | None = None, include_text: bool = True,
     ):
         index_status = (
             SupportSourceVersion.index_status.in_(["ready", "keyword_ready"])
@@ -322,7 +326,7 @@ class SupportRetrievalService:
             select(SupportChunk, SupportSourceVersion, SupportSource)
             .options(
                 load_only(
-                    SupportChunk.id, SupportChunk.text, SupportChunk.start, SupportChunk.end,
+                    SupportChunk.id, *([SupportChunk.text] if include_text else []), SupportChunk.start, SupportChunk.end,
                     SupportChunk.page, SupportChunk.provenance, raiseload=True,
                 ),
                 load_only(SupportSourceVersion.id, raiseload=True),
@@ -346,15 +350,16 @@ class SupportRetrievalService:
         return query
 
     @staticmethod
-    def _hit(row, *, score: float | None = None) -> dict:
+    def _hit(row, *, score: float | None = None, verified_text=None) -> dict:
         chunk, version, source = row
+        text = chunk.text if verified_text is None else verified_text
         return {
             "chunk_id": chunk.id,
             "source_version_id": version.id,
             "source_id": source.id,
             "title": source.title,
             "uri": source.uri,
-            "text": chunk.text,
+            "text": text,
             "page": chunk.page,
             "start": chunk.start,
             "end": chunk.end,
@@ -364,13 +369,29 @@ class SupportRetrievalService:
                 "source_version_id": version.id,
                 "artifact_id": None,
                 "chunk_id": chunk.id,
-                "quote": chunk.text,
+                "quote": text,
                 "start": chunk.start,
                 "end": chunk.end,
                 "page": chunk.page,
                 "provenance": chunk.provenance,
             },
         }
+
+    def current_answer(self, owner_id, chunk_id, cached=None):
+        """A Redis value cannot establish ownership, text, coordinates or currentness."""
+        with self.sessions() as session:
+            if isinstance(cached, bytes) and 0 < len(cached) <= 8000:
+                # On hits read only live metadata and a digest, not the full answer again.
+                digest = func.sha256(func.convert_to(SupportChunk.text, "UTF8"))
+                base = self._base_query(owner_id, None, keyword_only=True, include_text=False)
+                row = session.execute(base.add_columns(digest).where(SupportChunk.id == chunk_id)).first()
+                if row is None:
+                    return None, False
+                if hashlib.sha256(cached).digest() == row[-1]:
+                    return self._hit(row[:3], verified_text=cached.decode()), True
+            base = self._base_query(owner_id, None, keyword_only=True).where(SupportChunk.id == chunk_id)
+            row = session.execute(base).first()
+            return self._hit(row) if row else None, False
 
     async def titles(self, owner_id):
         """Use the same owner, version and index filters as vector search."""
@@ -428,6 +449,52 @@ class SupportRetrievalService:
         vector = await cache.get_or_create(cache.key(owner_id, query, profile), embed)
         self._validate_provider_profile(provider, profile)
         return vector
+
+    async def _plan_vectors(self, owner_id, queries, provider, profile):
+        if len(queries) == 1:
+            return [await self._query_vector(owner_id, queries[0], provider, profile)]
+        self._validate_provider_profile(provider, profile)
+
+        async def embed(indices):
+            result = await provider.embed([queries[i] for i in indices])
+            self._validate_provider_profile(provider, profile)
+            return self._validate_vectors(result, len(indices), profile["dimensions"])
+
+        if self.query_cache is None:
+            record_cache("cache_disabled")
+            return await embed(range(len(queries)))
+        keys = [self.query_cache.key(owner_id, query, profile) for query in queries]
+        vectors = await self.query_cache.get_batch(keys, embed)
+        self._validate_provider_profile(provider, profile)
+        return vectors
+
+    async def search_plan(self, owner_id, query, provider, *, scheme, limit, plan):
+        """Batch once, retrieve in one corpus snapshot and rerank against the user's question."""
+        queries = [query, *plan["queries"]]
+        if (scheme not in {"hybrid", "hybrid_rerank"} or not 1 <= limit <= 3
+                or len(queries) > 4 or any(not q.strip() for q in queries)):
+            raise RetrievalError("文档检索计划超出范围")
+        profile = validate_embedding_profile(self.profile)
+        vectors = await self._plan_vectors(owner_id, queries, provider, profile)
+        with self.sessions() as session:
+            session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
+            batches = [
+                self._candidates_in_session(
+                    session, owner_id, text, scheme=scheme, version_ids=None,
+                    profile=profile, query_vector=vector,
+                )
+                for text, vector in zip(queries, vectors, strict=True)
+            ]
+            if ids := plan.get("faq_candidates"):
+                base = self._base_query(owner_id, None, profile=profile)
+                rows = session.execute(base.where(SupportChunk.id.in_(ids), SupportChunk.embedding.is_not(None)))
+                by_id = {row[0].id: self._hit(row) for row in rows}
+                batches.append([by_id[key] for key in ids if key in by_id])
+        candidates, leaders = merge_candidates(batches)
+        if scheme == "hybrid_rerank" and candidates:
+            candidates = await self._rerank_hits(candidates, query, provider, include_titles=True)
+        groups = leaders[1:len(queries)] if plan["strategy"] == "subquestions" else []
+        return select_evidence(candidates, groups, limit)
 
     async def search(
         self,
@@ -520,6 +587,58 @@ class SupportRetrievalService:
         if any(index < 0 or index >= len(hits) for index, _ in reranked):
             raise RetrievalError("重排序返回了无效位置")
         return [dict(hits[index], rerank_score=float(score)) for index, score in reranked]
+
+
+def merge_candidates(batches):
+    """Keep the strongest results of every branch even when other lists overlap heavily."""
+    by_id = {hit["chunk_id"]: hit for batch in batches for hit in batch}
+    rankings = [[hit["chunk_id"] for hit in batch] for batch in batches]
+    representatives = {}
+    unique = {}
+    for key, score in reciprocal_rank_fusion(rankings):
+        hit = by_id[key]
+        representative = next((k for k, other in unique.items() if same_passage(hit, other)), key)
+        representatives[key] = representative
+        if representative == key:
+            unique[key] = dict(hit, retrieval_score=score)
+    leaders = [list(dict.fromkeys(representatives[key] for key in row[:3])) for row in rankings]
+    reserved = {key for group in leaders for key in group}
+    for key in unique:
+        if len(reserved) >= 30:
+            break
+        reserved.add(key)
+    return [hit for key, hit in unique.items() if key in reserved], leaders
+
+
+def same_passage(a, b):
+    if a["source_version_id"] != b["source_version_id"]:
+        return False
+    if a["text"] == b["text"]:
+        return True
+    overlap = min(a["end"], b["end"]) - max(a["start"], b["start"])
+    return overlap * 2 >= min(a["end"] - a["start"], b["end"] - b["start"])
+
+
+def select_evidence(ranked, groups, limit):
+    """Cover subquestions, prefer distinct parents, then fill with complementary passages."""
+    selected = set()
+    for group in groups:
+        if selected.isdisjoint(group):
+            best = next((h["chunk_id"] for h in ranked if h["chunk_id"] in group), None)
+            if best is not None:
+                selected.add(best)
+    parents = {h["source_version_id"] for h in ranked if h["chunk_id"] in selected}
+    for hit in ranked:
+        if len(selected) >= limit:
+            break
+        if hit["source_version_id"] not in parents:
+            selected.add(hit["chunk_id"])
+            parents.add(hit["source_version_id"])
+    for hit in ranked:
+        if len(selected) >= limit:
+            break
+        selected.add(hit["chunk_id"])
+    return [hit for hit in ranked if hit["chunk_id"] in selected][:limit]
 
 
 def neighbor_positions(seeds, positions):

@@ -1,7 +1,7 @@
 from functools import lru_cache
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .support.context import RegisteredEnvironment
@@ -20,6 +20,15 @@ def decision_response_mode(config) -> str:
     if type(enabled) is not bool:
         raise ValueError("动作schema开关必须是布尔值")
     return "json_schema" if enabled else "json_object"
+
+
+class ApprovedFAQ(BaseModel):
+    """Explicit approval for one immutable answer chunk and its allowed questions."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    owner_id: str = Field(min_length=1, max_length=128)
+    chunk_id: str = Field(min_length=1, max_length=128)
+    questions: list[Annotated[str, Field(min_length=1, max_length=500)]] = Field(min_length=1, max_length=20)
 
 
 class Settings(BaseSettings):
@@ -43,6 +52,9 @@ class Settings(BaseSettings):
     support_decision_json_schema: bool = False
     support_retrieval_scheme: Literal["hybrid", "hybrid_rerank", "auto"] = "hybrid"
     support_query_planning: bool = True
+    support_rag_pipeline: Literal["semantic", "legacy"] = "semantic"
+    support_faq_entries: list[ApprovedFAQ] = Field(default_factory=list, max_length=500, repr=False)
+    support_faq_cache_ttl_seconds: int = Field(default=0, ge=0, le=86400)
     support_partial_guidance: bool = True
     support_status_shortcut: bool = True
     support_repeat_guard: bool = True
