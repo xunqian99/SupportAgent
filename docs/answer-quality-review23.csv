@@ -1,0 +1,21 @@
+case_id,group,status,point1,point2,conclusion,cited,unsupported,strict,kind,answer_sha256,reason
+H01,seen,completed,1,1,1,1,0,1,通过,2ffa62901fc7b87037e813f6c8b8e8c3c248d0cf7935bb2fa1842a2b40bbca73,继承关系、默认关闭、RabbitMQ 和调用方式均有原文。
+H02,seen,completed,1,1,1,1,0,1,通过,7be69d2c491638195fa4743a0b3246bf9fb67a542f4da3d9cc37744d760c2111,定时包括跳过，请求只计执行，空闲条件有依据。
+H03,seen,partial,0,0,0,0,0,0,发布删句,21bff79bbe3936f671cd4533dd95026d66850e94f418fe35db5196b151678dcd,两项都在草稿，表格中的默认值和负值语义均未保留。
+H04,gap,partial,1,1,1,,0,1,通过,0abd40b4a45524c327f83a972a4368843bb4c52dd1bc8bf5986c0a542221956c,拒绝列出对象，明确上周范围、逐库核对、重置、按事件计数和补日志。
+H05,seen,completed,1,1,1,1,0,1,通过,4af6d4779ecc2b6ae88686b7208027e82cd2a99ea814fb0192e92718427170ab,等待缺失结果、默认十秒及异常都有依据。
+H06,seen,completed,1,1,1,1,0,1,通过,d3d3fabdf543cd0995f6472080b2032f1ad0f1d49da7197011ffbeca53f267dc,丢失消息上限及零采用操作系统默认均明确。
+H07,seen,partial,1,1,1,1,0,1,通过,db69eb6414cb0a9a59fe89056901ab657487c684608e585c3b8de414533b0c50,指明抛出首个错误和重定向时逐命令重试。
+H08,seen,partial,1,0,0,1,0,0,发布删句,51212465ca43ed5e49310976aea740d57a221a7c88eb30faac2caecbcdec12fd,保留回复队列名，删掉一般与任务 ID 相同及关联回复的用途。
+H09,gap,partial,0,0,0,,1,0,口径混淆,042faa431c93c344f6e21ec1def615506dca97481009160d61ff0221d23a0604,没有明确拒绝估算，连接申请错用任务终态和任务标识，日志分片限制也未标明依据。
+H10,seen,completed,1,1,1,1,0,1,通过,ee173508c5eb9f4a897f3244c1fbdcf929db812b3a43773b254616bc58563c3f,毫秒、状态改变时更新及闲置时间尚未计入均有原文，附加的视图介绍可删。
+H11,unseen,completed,1,1,1,1,0,1,通过,c968776f04d5362d85fd80b2ab8607f9662c1eb97a9f539e296c1143d418f199,分别为全部和主节点列表。
+H12,seen,completed,1,1,1,1,0,1,通过,ef11979abaae9a01f9f78512d61517be0b9679a7c455de46d5ae803e8955b57b,说明 ETA 调度器重检间休眠上限和默认一秒。
+H13,seen,partial,0,1,0,1,0,0,发布删句,828e480da462b954c4e40b711356da0edf7636e1d9a67596b0fdb2a263dd17ea,默认字符串正确，跨块的长选项未呈现。
+H14,gap,partial,1,1,1,,0,1,通过,bc757a4c7065eb978d63c545a5ad7930dd09add63469a3fdf65aa361e05214cb,拒绝确定排名，按节点比较昨晚去重任务数，核对失败终态与重试。
+H15,seen,partial,1,1,1,1,0,1,通过,e67f664962f972d10eed0ee9b68f7485b8c98b14b0a44d6f4e2f9874298306c8,关闭开关及显式要求的 RESP3 协议有引用，附带默认行为可追溯。
+H16,seen,completed,1,1,1,1,0,1,通过,95de59fe5d534df28926f969427b77f0b6de2d579f3d03d65b01224fdbaaacf9,丢失客户端连接与操作员干预一一对应。
+H17,seen,partial,0,1,0,1,0,0,检索缺失,24f75d346d8ad246766e002ac1a11c8cbeab3ce9dfcc5fb17e088f85abeceb62,第二个事件和两种去向正确，第一个只提供示例并明确保留触发条件。
+H18,seen,partial,0,0,0,0,1,0,检索缺失,6131748d35f3347a2fc61c2b065adb51e2b122810b8b06603cace27a78c0ba81,字段定义被截断。备份工具的校验行为被说成无范围限定的默认行为。
+H19,gap,completed,1,0,1,,1,0,补证不全,ffaa3efd861f23de595c91470cc3fefa8466c818484812c08c2010af6576a6bf,拒绝定性但未配对两端断开原因、排除网络等因素。日志上限缺少引用。
+H20,seen,partial,1,1,0,0,1,0,范围丢失,c0acb062b0ec403f65eafdbfafb7b37952c94c01aa39d701d8bfb27aab91e0e2,默认与文件用途答对，末句将未持久化时的重启丢失说成无条件结论，遗漏直接影响提问的例外。
