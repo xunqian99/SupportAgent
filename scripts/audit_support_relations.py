@@ -105,6 +105,19 @@ async def historical(variants):
         for key, row in rows.items():
             prompt, catalog = packet(row)
             draft = row["drafts"][0]["draft"]
+            if not row["answer"]:
+                # An interrupted provider never handed a completed stream to
+                # either renderer. Preserve the original empty result.
+                require(
+                    name == "current"
+                    and not draft
+                    and not saved[key]["answer"]
+                    and not variants.get(key)
+                    and "供应商文本流未正常结束" in row["gaps"],
+                    "unverified interruption",
+                )
+                diffs.setdefault("interrupted", []).append(key)
+                continue
             before, after = [await render(prompt, catalog, draft, v) for v in VERSIONS]
             if name == "current":
                 require(before == saved[key], "historical mismatch")
@@ -167,6 +180,7 @@ async def audit(output, history):
         summary["history"] = {
             key: [r["case_id"] for r in changes[key]] for key in ("current", "prior")
         }
+        summary["interrupted"] = changes.get("interrupted", [])
         summary["reworded"] = dict(
             count=len(changes["reworded"]), changed=sum(x["changed"] for x in changes["reworded"])
         )
