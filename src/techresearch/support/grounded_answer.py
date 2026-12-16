@@ -532,7 +532,7 @@ class GroundedAnswer:
         self.intent = self.sections and intent
         self.bound = self.intent and bound
         self.gap_only = (
-            question_coverage.operational_gap(self.question)
+            question_coverage.operational_gap(self.question, contextual=contextual)
             if self.bound and not self.response and not packet.get("confirmed_context")
             and (not contextual or packet.get("limits", {}).get("needs_observations") is True)
             and all(e.get("kind") == "document" for e in catalog)

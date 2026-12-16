@@ -274,7 +274,7 @@ def assumes_record(text):
     )
 
 
-def operational_gap(question):
+def operational_gap(question, *, contextual=False):
     """A question about actual measurements with explicitly missing observations."""
     if not re.search(
         r"(?:仅凭|只凭|光靠|只靠|只给|只有|只看|仅有|仅根据|单靠).{0,28}"
@@ -300,11 +300,31 @@ def operational_gap(question):
         return "无法仅凭现有资料确认具体清单和实际数量"
     if re.search(
         r"多少|几[个次条笔份台]|数值|峰值|总量|总数|数量|比率|命中率|占比|分位数", question
-    ):
+    ) or (contextual and re.search(r"实际[^，。？\n]{1,16}[量率值数](?=吗|呢|[？?]|$)", question)):
         return "无法仅凭现有资料确定所问范围内的实际数值"
     if re.search(r"哪些|哪一[个笔条]|清单|名单|编号", question):
         return "无法仅凭现有资料确定该时段涉及的具体对象"
     return ""
+
+
+_OBSERVABLE = re.compile(
+    r"多少|哪些|哪一[个笔条]|几[个次条笔份台]|清单|名单|编号|占比|[量率值数](?=吗|呢|有|是|$)"
+)
+_INQUIRY = re.compile(r"请|如何|怎么|怎样|是否|给出|列出|帮我|告诉|需要|我想|我要")
+_CHECK_METHOD = re.compile(
+    r"核|复查|查证|检查|验证|比对|补证|取证|证明|取数|采样|记录|证据|材料|怎么查"
+)
+
+
+def _measurement_only(question):
+    """Every independent request must be about the measurement or how to check it."""
+    for clause in re.split(r"[，,。！？!?\n；;]|(?:另外|顺便|以及|(?=(?:还|并|同时)请))", question):
+        clause = clause.strip()
+        if _INQUIRY.search(clause) and not (
+            _OBSERVABLE.search(clause) or _CHECK_METHOD.search(clause)
+        ):
+            return False
+    return True
 
 
 def needs_observations(state):
@@ -319,7 +339,7 @@ def needs_observations(state):
         and messages[0].get("content") == question
     ):
         return False
-    if not operational_gap(question):
+    if not operational_gap(question, contextual=True) or not _measurement_only(question):
         return False
     # A version or a date is not a reading. Otherwise keep the full answer
     # path even if a supplied quantity has an unfamiliar unit or none at all.
