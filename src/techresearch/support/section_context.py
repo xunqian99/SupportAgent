@@ -73,7 +73,7 @@ def _example_assignment(line, key, value):
     )
 
 
-def literal_behavior(statement, quote):
+def literal_behavior(statement, quote, *, expanded=False):
     """Reconstruct two explicit facts instead of inferring a default."""
     if not re.search(r"默认|缺省", statement) or re.search(
         "不|否|未|禁止|除非|如果|仅|必须|只能", statement
@@ -97,8 +97,12 @@ def literal_behavior(statement, quote):
         return statement
     lines = re.split(r"(?<=[.!?])\s+|\n\s*\n", quote.strip())
     for before, after in zip(lines, lines[1:], strict=False):
-        default = _BEHAVIOR.fullmatch(" ".join(before.split()))
-        conversion = _CONVERSION.fullmatch(" ".join(after.split()))
+        before, after = " ".join(before.split()), " ".join(after.split())
+        if expanded:
+            before = re.sub(r"^The ([a-z]+) are always ", r"All \1 are ", before)
+            after = re.sub(r"^For ([a-z ]{1,40}), ", r"To get \1, ", after)
+        default = _BEHAVIOR.fullmatch(before)
+        conversion = _CONVERSION.fullmatch(after)
         if not default or not conversion or conversion.groups()[1:] != (key, value):
             continue
         subject = _NOUN.get(default[1].lower())
@@ -125,6 +129,10 @@ def verified_breaks(body, version, artifact, chunks):
 
 
 _BREAK = re.compile(r"(?:\r?\n){2}")
+_INLINE = re.compile(
+    r"(?:^|(?:\r?\n){2})(?P<heading>(?P<alias>-[A-Za-z])(?:[ \t]*[,/][ \t]*|[ \t]+)"
+    r"(?P<name>--[a-zA-Z][a-zA-Z0-9_-]{1,60}))\s*\Z"
+)
 _HEADING = re.compile(
     r"(?:^|(?:\r?\n){2})(?P<heading>(?P<alias>-?[A-Za-z])(?:\r?\n){2}"
     r"(?P<name>(?:--)?[a-zA-Z][a-zA-Z0-9_-]{1,60}))\s*\Z"
@@ -152,7 +160,7 @@ class Heading:
         return bool(word.search(question) and not word.search(body))
 
 
-def heading_for(key, entries, delivered, boundaries):
+def heading_for(key, entries, delivered, boundaries, *, inline=False):
     """Only a named option declaration can supply its own missing option name."""
     selected = entries[key]
     current = selected["citation"]
@@ -182,6 +190,8 @@ def heading_for(key, entries, delivered, boundaries):
     c = entry["citation"]
     source = c["quote"]
     match = _HEADING.search(source)
+    if not match and inline:
+        match = _INLINE.search(source)
     if not match or c["start"] + len(source) != c["end"] or c["start"] < 0:
         return None
     last = len(delivered[other]["citation"].get("passages", {}))

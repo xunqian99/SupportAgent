@@ -87,3 +87,30 @@ async def test_no_other_endpoints_or_models(tmp_path):
         with pytest.raises(BudgetStop):
             await c.post("https://example.com", json={"model": "qwen4-max"})
         assert not sent and c.stopped
+
+
+@pytest.mark.parametrize("cap", [None, 0, True, 1.2, 2 * CAP + 1])
+def test_invalid_batch_caps_cannot_enable_spending(tmp_path, cap):
+    with pytest.raises(ValueError):
+        BudgetClient(tmp_path / "invalid", cap=cap)
+
+
+async def test_explicit_limit_is_local_to_one_batch(tmp_path):
+    sent = []
+
+    def respond(request):
+        sent.append(request.url)
+        return httpx.Response(200, json={})
+
+    async with BudgetClient(tmp_path / "custom", cap=2 * CAP, transport=httpx.MockTransport(respond)) as c:
+        calls = []
+        c.bind("local", calls)
+        c.spent = CAP
+        await c.post(EMBED, json=dict(model="text-embedding-v4"))
+        calls.append(dict(model="text-embedding-v4", usage=dict(total_tokens=50)))
+        c.settle()
+        assert not c.stopped and c.spent == CAP + 50
+        c.spent = 2 * CAP - 1
+        with pytest.raises(BudgetStop):
+            await c.post(EMBED, json=dict(model="text-embedding-v4"))
+        assert len(sent) == 1

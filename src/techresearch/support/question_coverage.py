@@ -74,7 +74,18 @@ _SETTING_EXAMPLE = re.compile(
 )
 
 
-def _setting_keys(question, entries, delivered, visible):
+_PUBLIC_EXAMPLE = re.compile(
+    r"(?:\b(?:via|through|using|with) |(?:^|\n)Use )(?:the )?([a-z][a-z0-9_]+) "
+    r"(?:setting|option)\s*:\s*(?:[a-zA-Z0-9_]+\.)*\1\s*=\s*"
+    r"\{\s*['\"]([a-z][a-z0-9_]{1,63})['\"]\s*:\s*"
+    r"(?:\d{1,12}|True|False|None|'[a-z][a-z_-]{0,19}'|\"[a-z][a-z_-]{0,19}\")"
+    r"\s*\}[ \t]*(?:#[^\r\n]*)?\r?$",
+    re.I | re.M,
+)
+_PRIVATE = re.compile(r"password|token|secret|credential|private|api_key|auth|access_key", re.I)
+
+
+def _setting_keys(question, entries, delivered, visible, *, intent):
     """Tie a dictionary key to the named public setting, never publish a literal."""
     if not re.search(r"配置|入口|设置|参数|选项|键名", question):
         return
@@ -90,8 +101,8 @@ def _setting_keys(question, entries, delivered, visible):
                 if not span:
                     continue
                 quote = entry["citation"]["quote"][slice(*span)]
-                example = _SETTING_EXAMPLE.search(quote)
-                if not example:
+                example = (_PUBLIC_EXAMPLE if intent else _SETTING_EXAMPLE).search(quote)
+                if not example or (intent and _PRIVATE.search(example[0])):
                     continue
                 setting, option = example.groups()
                 words = option.replace("_", " ")
@@ -113,11 +124,7 @@ def _setting_keys(question, entries, delivered, visible):
                         question,
                         re.I,
                     )
-                    or re.search(
-                        r"password|token|secret|credential|private|api_key|auth|access_key",
-                        setting + option,
-                        re.I,
-                    )
+                    or _PRIVATE.search(setting + option)
                 ):
                     continue
                 candidates.setdefault((setting, option), Definition(key, first, last, ()))
@@ -127,9 +134,9 @@ def _setting_keys(question, entries, delivered, visible):
         yield source.item(f"手册示例在 {setting} 中使用的键名为 {option}")
 
 
-def missing_facts(question, entries, delivered, visible, *, witnesses=None, sections=False):
+def missing_facts(question, entries, delivered, visible, *, witnesses=None, sections=False, intent=False):
     if sections:
-        yield from _setting_keys(question, entries, delivered, visible)
+        yield from _setting_keys(question, entries, delivered, visible, intent=intent)
     defaults = bool(re.search("默认|缺省", question))
     thresholds = bool(re.search("分别|根据|单位|上限|阈值|限制|轮换", question))
     if witnesses is not None:
@@ -218,7 +225,7 @@ def missing_check(question, visible):
     return next((item.check for item in _COMPARISONS if item.missing(question, visible)), None)
 
 
-def measurement_check(question, visible):
+def measurement_check(question, visible, *, intent=False):
     """Recommend the missing measurement, without inferring an observed result."""
     if not re.search("无法|不能|不足以|未能|尚无|缺少", visible):
         return None
@@ -226,6 +233,14 @@ def measurement_check(question, visible):
         re.search("每(?:秒|分钟|小时|天)", question)
         and re.search("多少|几次|多大|数量|总数|次数|条数|速率", question)
     )
+    if intent:
+        windowed_count = re.search(
+            r"(?:每|一)(?:秒|分钟|小时|天|日)[^，。？！]{0,15}(?:多少|几(?!点|时|分|秒)|数量|总数|次数|条数)",
+            question,
+        )
+        rate = re.search(r"吞吐|速率|[qt]ps\b", question, re.I) or (
+            windowed_count and not re.search("调度|定时|周期|维护|耗时|延迟|时延|多久", question)
+        )
     if rate and not re.search("增量|计数差|单位时间|速率指标", visible):
         return "同一实例和统计范围内两个采样时点的累计计数，排除计数重置后用差值除以时间间隔"
     if (

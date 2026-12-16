@@ -41,7 +41,9 @@ DEFINITION_FORMAT = "support-grounded-v13"
 SEMANTIC_FORMAT = "support-grounded-v14"
 RELATION_FORMAT = "support-grounded-v15"
 SECTION_FORMAT = "support-grounded-v16"
-WITH_RELATIONS = (RELATION_FORMAT, SECTION_FORMAT)
+INTENT_FORMAT = "support-grounded-v17"
+WITH_SECTIONS = (SECTION_FORMAT, INTENT_FORMAT)
+WITH_RELATIONS = (RELATION_FORMAT, *WITH_SECTIONS)
 WITH_DEFINITIONS = (DEFINITION_FORMAT, SEMANTIC_FORMAT, *WITH_RELATIONS)
 WITH_BALANCE = (BALANCED_FORMAT, *WITH_DEFINITIONS)
 WITH_MANUAL = (MANUAL_FORMAT, *WITH_BALANCE)
@@ -462,13 +464,14 @@ class GroundedAnswer:
             fields=version in WITH_FIELDS, claims=version in WITH_CLAIMS,
             manual=version in WITH_MANUAL, balanced=version in WITH_BALANCE,
             definitions=version in WITH_DEFINITIONS, semantic=version in (SEMANTIC_FORMAT, *WITH_RELATIONS),
-            relations=version in WITH_RELATIONS, sections=version == SECTION_FORMAT, boundaries=boundaries,
+            relations=version in WITH_RELATIONS, sections=version in WITH_SECTIONS,
+            intent=version == INTENT_FORMAT, boundaries=boundaries,
         )
 
     def __init__(self, prompt, catalog, *, sourced=True, scoped=True, observed=True, coverage=True,
                  quality=False, planned=False, conditional=False, complete=False, indexed=False,
                  publish=False, fields=False, claims=False, manual=False, balanced=False, definitions=False,
-                 semantic=False, relations=False, sections=False, boundaries=()):
+                 semantic=False, relations=False, sections=False, intent=False, boundaries=()):
         packet = json.loads(prompt)
         self.sourced = sourced
         self.scoped = sourced and scoped
@@ -513,6 +516,7 @@ class GroundedAnswer:
         self.semantic = self.definitions and semantic and not self.diagnostic
         self.relations = self.semantic and relations
         self.sections = self.relations and sections
+        self.intent = self.sections and intent
         self.boundaries = frozenset(boundaries)
         self.hints = packet.get("limits", {}).get("brief", {}) if self.relations else None
         self.manual_count = 0
@@ -704,12 +708,14 @@ class GroundedAnswer:
                 source = self.delivered.get(key, {}).get("citation", {}).get("passages", {})
                 body = source.get(f"{key}.{fragment}", "")
                 if fragment == 1:
-                    option = section_context.heading_for(key, self.entries, self.delivered, self.boundaries)
+                    option = section_context.heading_for(
+                        key, self.entries, self.delivered, self.boundaries, inline=self.intent
+                    )
                     if option and option.conflicts(statement, self.question, body):
                         return None
                     if option and option.matches(statement) and option.matches(self.question):
                         heading = option
-                statement = section_context.literal_behavior(statement, body)
+                statement = section_context.literal_behavior(statement, body, expanded=self.intent)
             schemes = []
             if self.coverage and "://" in statement:
                 schemes = re.findall(r"(?<![a-zA-Z0-9_-])(?:redis|rediss)://", statement)
@@ -990,6 +996,8 @@ class GroundedAnswer:
         terms = set(re.findall(r"[A-Za-z][A-Za-z_0-9]*", self.question))
         compare = re.search(r"参数|传入|调用|选项|路由", self.question)
         columns = re.search(r"统计|监控|字段|视图|会话", self.question)
+        if self.intent and columns:
+            columns = re.search(r"(?:哪些|什么|哪几|列出|查看|查找|选择).{0,10}(?:字段|列名|属性)", self.question)
         defaults = self.claims and terms and re.search(r"默认|缺省", self.question)
         timeouts = self.manual and re.search(r"超时|timeout", self.question, re.I) and re.search(
             r"下游|HTTP|网页|requests", self.question, re.I
@@ -1052,7 +1060,7 @@ class GroundedAnswer:
                 yield "\n\n" + text
 
     def _extra_check(self, visible):
-        if self.sections and (text := question_coverage.measurement_check(self.question, visible)):
+        if self.sections and (text := question_coverage.measurement_check(self.question, visible, intent=self.intent)):
             return text
         if self.relations and (text := question_coverage.guided_check(self.question, self.hints, visible)):
             return text
@@ -1105,6 +1113,7 @@ class GroundedAnswer:
                 self.question, self.entries, self.delivered, visible,
                 witnesses=self.witnesses if self.relations else None,
                 sections=self.sections,
+                intent=self.intent,
             ):
                 if len(self.emitted) >= MAX_RECORDS or added == 2:
                     break

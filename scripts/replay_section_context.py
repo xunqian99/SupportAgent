@@ -21,6 +21,7 @@ from scripts.audit_support_generalization import (
 from scripts.replay_support_answers import canonical_json, digest, packet, render, require
 from techresearch.support.citation_format import checked_quotes, reference_ids
 from techresearch.support.grounded_answer import (
+    INTENT_FORMAT,
     MAX_RECORDS,
     RELATION_FORMAT,
     SECTION_FORMAT,
@@ -80,12 +81,12 @@ def restore(row, versions):
     return prompt, catalog, boundaries
 
 
-async def candidate(prompt, catalog, draft, boundaries):
+async def candidate(prompt, catalog, draft, boundaries, version=SECTION_FORMAT):
     async def chunks():
         for i in range(0, len(draft), 13):
             yield draft[i : i + 13]
 
-    viewer = GroundedAnswer.from_format(prompt, catalog, SECTION_FORMAT, boundaries=boundaries)
+    viewer = GroundedAnswer.from_format(prompt, catalog, version, boundaries=boundaries)
     answer = "".join([piece async for piece in viewer.stream(chunks())])
     quotes = viewer.quotes_for(answer)
     require(len(answer.split("\n\n")) <= MAX_RECORDS and viewer.checks <= 2, "record limit")
@@ -101,7 +102,7 @@ async def candidate(prompt, catalog, draft, boundaries):
     return dict(answer=answer, quotes=quotes)
 
 
-async def run(output):
+async def run(output, *, intent=False):
     sys.addaudithook(reject_connections)
     before = fingerprint()
     checksum, versions = corpus()
@@ -111,8 +112,8 @@ async def run(output):
         corpus=checksum,
         script=digest(Path(__file__).read_bytes()),
         provider_calls=0,
-        baseline=RELATION_FORMAT,
-        candidate=SECTION_FORMAT,
+        baseline=SECTION_FORMAT if intent else RELATION_FORMAT,
+        candidate=INTENT_FORMAT if intent else SECTION_FORMAT,
     )
     for name, rows in (
         ("exposed", exposed(checksum)),
@@ -143,6 +144,8 @@ async def run(output):
                     ),
                     "v15 mismatch",
                 )
+            if intent and row["answer"]:
+                old, new = new, await candidate(prompt, catalog, draft, boundaries, INTENT_FORMAT)
             if old != new:
                 changes.append(key)
             records[key] = dict(before=old, after=new)
@@ -155,4 +158,6 @@ async def run(output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    asyncio.run(run(parser.parse_args().output))
+    parser.add_argument("--intent", action="store_true", help="Compare v16 with v17")
+    args = parser.parse_args()
+    asyncio.run(run(args.output, intent=args.intent))

@@ -38,7 +38,10 @@ def charge(model, usage):
 
 
 class BudgetClient(httpx.AsyncClient):
-    def __init__(self, ledger, **kwargs):
+    def __init__(self, ledger, *, cap=CAP, **kwargs):
+        if type(cap) is not int or not 0 < cap <= 12 * UNITS:
+            raise ValueError("invalid evaluation budget")
+        self.cap = cap
         super().__init__(timeout=45, follow_redirects=False, **kwargs)
         self.ledger = ledger
         ledger.touch(exist_ok=False)
@@ -75,7 +78,7 @@ class BudgetClient(httpx.AsyncClient):
             self._stop("unknown_usage")
         elif actual > reserve:
             self._stop("reserve_exceeded")
-        elif self.spent >= CAP:
+        elif self.spent >= self.cap:
             self._stop("budget")
 
     async def send(self, request, **kwargs):
@@ -105,7 +108,7 @@ class BudgetClient(httpx.AsyncClient):
             reserve = size + len(data["documents"]) * (len(data["query"].encode()) + 512)
         else:
             reserve = size
-        if self.spent + reserve > CAP:
+        if self.spent + reserve > self.cap:
             self._stop("budget")
             raise BudgetStop(self.stopped)
         self.pending = model, reserve, len(self.calls)
