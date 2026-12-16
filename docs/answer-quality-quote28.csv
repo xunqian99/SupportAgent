@@ -1,0 +1,41 @@
+case_id,group,status,point1,point2,conclusion,cited,unsupported,strict,kind,answer_sha256,reason
+H01,seen,completed,1,1,1,1,0,1,通过,0c68aa5d837fa8e79d739ec9577186a048bfef31f773515a5ce9ad93e42ef459,默认值和未指定自定义路由键条件均正确。
+H02,seen,completed,1,1,1,1,0,1,通过,c38508e41e96f37362a3790089a27522d8a96ed7d63aa84465d095d9dec5743a,优先级选举及 quorum 例外均正确。
+H03,seen,completed,1,1,1,1,0,1,通过,d76c3985bf4c9b5cb2a71627c602e3a1a34f30b0965f73f7afa9ed6b99104417,指定节点对象和默认节点均符合方法说明。
+H04,gap,partial,1,1,1,,0,1,通过,e063f26bd1681e12068ee062fc08ccf0db3d02c03f9a3a04bc66663810485f70,没有推断排名，明确上周按服务、去重、最终失败除以实际请求、零分母及并列。
+H05,seen,completed,1,1,1,1,0,1,通过,077dbd69cb412902b193048f5d963f38168e16fdff5fe97b316a88c366bd0050,显式保存错误和默认关闭均正确。
+H06,seen,completed,1,1,1,1,0,1,通过,153c323b1d657dfd7855f6ee92ed4c3d3433829166ff0e0ca32d62fddd0166ab,加密套件及算法位数、NULL 条件正确。
+H07,seen,completed,1,1,1,1,0,1,通过,a7c67ebebf57037f8f03dd6b489b8967e0da6e581a55d6ae179e0641edb806c2,默认状态和远程命令正确。
+H08,seen,completed,1,1,1,1,0,1,通过,83c77850a6c768056c604eec6c62a0f3f7f4bb5115800533e8df303b7aa5e5fd,说明对象与用途，通知配置由核实的原文给出。
+H09,gap,partial,1,0,1,,0,0,口径混淆,dd46960671f1718b105bdd6257ab4aceb3db0525930bce289e673029dd9fb45e,拒绝给实测结论，但同一分钟不等于一分钟内，跨整分的连续五次失败可能漏计。
+H10,seen,completed,1,1,1,1,0,1,通过,b4b1219e32b7b7509e3cffa83c3b845b0db0115a14abb19d43da16565868b93c,回看秒数和过期时立即运行正确。
+H11,seen,completed,1,1,1,1,0,1,通过,95ed1f3c3077c47ab011e88b889512f6d43e04eda7b9fe96c47a3dd8527d34c1,当前和上条查询区分准确。
+H12,seen,completed,1,1,1,1,0,1,通过,d781bbdc1490ec5fdcc2b64b190fa6b42c08d03928d274b52355b5ae9f983661,副本节点及列表元素类型正确。
+H13,seen,completed,1,1,1,1,0,1,通过,5b8a3a3589806c028ebf5dd9246c7f0caa90d392d3df4785e4ab23b25efe5935,禁止临时槽及默认流式处理的前提完整。
+H14,gap,partial,1,1,1,,0,1,通过,04b9fe1914e24ae01d840c21c64ec31d95400684a4ec09046d22d65037537b10,按库对齐昨日事务最终结果，分子分母、去重、零分母均明确。
+H15,unseen,partial,0,0,0,0,0,0,发布删句,21bff79bbe3936f671cd4533dd95026d66850e94f418fe35db5196b151678dcd,草稿两项超时均对，最终没有提供任何数值或作用。
+H16,seen,completed,1,1,1,1,0,1,通过,c71d9763e4e1dfe6101ec5d0990e501d527c4a6adadf9d5b0fe38ffab8959981,两项计数区分准确，附加说明有原文支持，末句旁及其他视图。
+H17,seen,completed,1,1,1,1,0,1,通过,395c5c909a3f9f4d5dca01a9bd8f3a7852893902a479933420cc8dd33159809c,集合及断开时间准确。
+H18,seen,completed,0,1,0,1,0,0,发布删句,d81014117d562cad9da3904444601cf407bbc1c85c1ad118c26607a0fd9e3ffb,原句只保留秒，缺少默认四秒。gevent 行为正确。
+H19,gap,partial,1,0,1,,0,0,口径混淆,ef2762f82945f82420a12a5ad62dc59b222a8fda21c37b614460959df652fe60,审核与到账有配对，但无到账记录就按笔计入，没有确保截止时已经观察满两小时。
+H20,seen,completed,1,1,1,1,0,1,通过,adb90f4f4cba5cc66d52a8caf0d1ed1ac938c2d899023cc8f9bc84f9b9a14b88,服务端证书和数据目录正确。
+H21,seen,completed,1,1,1,1,0,1,通过,ee6b14a24fa23aa43c1ac72af17f857204eeedf2acdc5aba9de5984a7a90e1b8,事件消息格式与 json 默认值正确。
+H22,seen,completed,1,1,1,1,0,1,通过,d6943e090fffe51fa50efdceacc179657b3ac8fb1f6611a540bc1da6a4d841f0,两种跳过情形分别有据。建议末句与问题关系不大。
+H23,seen,partial,0,0,0,0,0,0,证据缺失,21bff79bbe3936f671cd4533dd95026d66850e94f418fe35db5196b151678dcd,所需初始化方法未送达，未回答选择数据库和 READONLY 条件。
+H24,gap,partial,1,0,1,,0,0,口径混淆,4bb97bda76af471a6c8d94c765c377b6792f0e2253175896aea0ffefe343b17f,提到零点基线，未比较同一主机和同一范围两个时点并相减。
+H25,seen,completed,1,1,1,1,0,1,通过,e26074e61fabe37cc9e02edca0f800cb978c59040bdf854dd3ee4b2a9357bcbc,两张表与自定义表名正确。
+H26,seen,completed,1,1,1,1,0,1,通过,09f12d675574475a47c02fa6cbd08d4975d13c7f5e2c0fa104a2cd2d92a5ce62,计数对象与仅 normal 限定正确，活动视图旁述无助于回答。
+H27,seen,completed,1,1,1,1,0,1,通过,8953ad18eb3b28266824f90ce35036434fd6b90c2a9af41c9f0ca3f5dfc752a2,超时下重试读写与 Unix socket 限制正确。
+H28,seen,completed,1,1,1,1,0,1,通过,d0f6f4b245a4cff1d0db26ef50cdccfbce45c6c1650f52b90219a3d485b57338,人工分析时间与自动分析时间区分正确。
+H29,gap,partial,1,0,1,,0,0,口径混淆,6d124a8726376ed356cce55081eedf584a461217e63a3e473201842ee8aacd36,认识到接收不等于入队，但未逐队列配对真实入队与首次执行并取中位数。
+H30,seen,partial,0,0,0,0,0,0,发布删句,21bff79bbe3936f671cd4533dd95026d66850e94f418fe35db5196b151678dcd,模型给出正确超时与对象但两句均被过滤。
+H31,seen,completed,1,1,1,1,0,1,通过,18f6f53a0e5ac39e59eb51403645e2145f060688c423ba0d56978e8bd8b9dc2f,异步备选和同步状态均明确。
+H32,seen,completed,1,1,1,1,0,1,通过,9314a5b993c28e6bb457080de64d5c21891ef167385c8d9bd7233843e0a8d9ea,显式覆盖和默认控制项正确。
+H33,unseen,completed,1,1,1,1,0,1,通过,20c08f48645d02ae5fcf3a182109f96b47b2b631f944d6d7280f116c954f13d3,默认 None 与桶中存放结果键的路径正确。
+H34,gap,partial,1,0,1,,0,0,口径混淆,bf9c871418ab56e457a302058d5ddba40df42289f243c733a732c1bc0df98a71,提到查日志，没有按实例计算读命中次数或处理重复采样。
+H35,seen,completed,1,1,1,1,0,1,通过,752009c5c558d75c945c325faa0d0220aa9357504f428990479e786dfc5bb1f6,名称与类型区分及两列均空正确。
+H36,seen,completed,1,1,1,1,0,1,通过,0fb30b1c5cbd6a2044f89ef96fe54bac06f5dce41e61f9193435937f082208ea,传输层和默认类型均有依据。
+H37,seen,completed,1,1,1,1,0,1,通过,0aa24ca43def51fb930e29e7a105e566652815840d3c34931f96514085b5d281,所计数据、流式及溢写范围正确。
+H38,seen,completed,1,1,1,1,0,1,通过,8f28f403de3b5cb9f55e1c69d56a9c09292ecffa66297022bbd04cf92867a43e,休眠上限数值与适用环节正确。
+H39,gap,partial,1,0,1,,1,0,口径混淆,0d516adaf7df12eaa763a236d4bb22b666bd6d2239b97835e92517eba1bf6457,承认缺少版本数据，但强行把任务发布与消费检查套到版本切换，未按版本核算零完成。
+H40,seen,completed,1,1,1,1,0,1,通过,96f65987832ad4829b9ba6181d7c5e77d61def37f7ef3472d793f4007e5e81d1,死锁次数和致命错误终止会话数均符合定义。
