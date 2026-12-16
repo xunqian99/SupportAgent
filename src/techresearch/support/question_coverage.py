@@ -279,10 +279,13 @@ def check_terms(check, question):
     return re.sub(r"自动[\u4e00-\u9fff]{2}",lambda m: m[0][2:] if m[0] in question else m[0],check)
 
 
-def operational_gap(question, *, contextual=False, expanded=False, precise=False, plan=False, statistics=False):
+def operational_gap(question, *, contextual=False, expanded=False, precise=False, plan=False,
+                    statistics=False, groups=False):
     """A question about actual measurements with explicitly missing observations."""
     if precise:
         question = re.sub(r"(?:只|仅)(?:拿到|收到|提供了?|看过|给了?|能看到|参考|依据)", "只有", question)
+    if groups:
+        question = re.sub(r"分别(?=有|多少|是?几[条次个台笔]|占比|收|发|完成|执行)", "各自",question)
     if not re.search(
         r"(?:仅凭|只凭|光靠|只靠|只给|只有|只看|仅有|仅根据|单靠).{0,28}"
         r"(?:手册|指南|文档|说明|教程|配置|资料)|只知道|仅知道|"
@@ -354,7 +357,7 @@ def _measurement_only(question, *, followups=False):
 
 
 def needs_observations(state, *, followups=False, expanded=False, precise=False, plan=False,
-                       statistics=False):
+                       statistics=False, groups=False):
     """A restrictive answer is appropriate only for a standalone measurement request."""
     question = state["question"]
     if state.get("confirmed_context") or state.get("provided_evidence") is not None:
@@ -377,8 +380,11 @@ def needs_observations(state, *, followups=False, expanded=False, precise=False,
     if statistics:
         inquiry = inquiry.replace("申请", "申办")
         inquiry = re.sub(r"(?:中位数|百分位|分位数|最长|最短|最多|最少)", "多少", inquiry)
+    if groups:
+        inquiry = inquiry.replace("请求", "调用")
+        inquiry = re.sub(r"(?:哪[批家台个种]|比例|最大|最高|最低|数量|排名)", "多少", inquiry)
     if not operational_gap(question, contextual=True, expanded=expanded, precise=precise,
-                           plan=plan, statistics=statistics) or not _measurement_only(
+                           plan=plan, statistics=statistics, groups=groups) or not _measurement_only(
         inquiry, followups=followups
     ):
         return False
