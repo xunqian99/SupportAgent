@@ -89,3 +89,23 @@ def test_single_interrupted_charge_requires_all_of_the_frozen_events(issue):
         spent -= 1
     with pytest.raises(ValueError):
         audit.interrupted_charge(events, call, spent, cap)
+
+
+@pytest.mark.parametrize(
+    "case,n,before,fee", [("H15", 131, 3883372, 361500), ("H31", 267, 7577554, 360840)]
+)
+def test_planning_timeouts_preserve_reservation_and_identity(case, n, before, fee):
+    call = dict(
+        model="qwen4-max", usage=None, kind="chat", status="failed", error="OpenAITimeoutError"
+    )
+    shared = dict(case=case, n=n)
+    pair = dict(**shared, model=call["model"], reserved=fee)
+    events = [
+        dict(**pair, event="reserve", spent=before),
+        dict(**pair, event="settle", spent=before + fee, charge=None),
+        dict(**shared, event="stop", spent=before + fee, reason="unknown_usage"),
+    ]
+    assert audit.interrupted_charge(events, call, before, 20000000, batch="step30") == before + fee
+    events[-1]["n"] += 1
+    with pytest.raises(ValueError):
+        audit.interrupted_charge(events, call, before, 20000000, batch="step30")

@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,7 +26,27 @@ def require(condition, message):
         raise ValueError(message)
 
 
-TRIALS = ["pilot21", "signature22", "review23", "window24", "plan25", "repeat25", "fields26", "anchor27", "quote28", "metric29"]
+TRIALS = ["pilot21", "signature22", "review23", "window24", "plan25", "repeat25", "fields26", "anchor27", "quote28", "metric29", "step30"]
+
+
+def trial_folder(key):
+    return f"{key}-combined-1216" if key in INTERRUPTIONS else f"{key}-blind-20-1216"
+
+
+def historical_question(base, path):
+    row = json.loads(path.read_bytes())
+    if row["compose_inputs"]:
+        return row["compose_inputs"][0]["question"]
+    # A failed planning call still exposed the input. Recover it only from the sealed manifest.
+    trial = path.parent.parent.name.removesuffix("-combined-1216")
+    require(trial in INTERRUPTIONS and row["status"] == "failed", "missing compose input")
+    package = base / f"{trial}-holdout-20-1216"
+    manifest = json.loads((ROOT / f"docs/answer-quality-{trial}-holdout.json").read_bytes())
+    raw = (package / "inputs/questions.json").read_bytes()
+    require(sha(raw) == manifest["files"]["inputs/questions.json"], "prior questions")
+    matched = [q["question"] for q in json.loads(raw) if q["case_id"] == row["case_id"]]
+    require(len(matched) == 1 and sha(matched[0].encode()) == row["input_question_sha256"], "prior input")
+    return matched[0]
 
 
 def verify(base, *, batch="semantic"):
@@ -49,7 +70,7 @@ def verify(base, *, batch="semantic"):
     }
     if batch in TRIALS:
         history = (*suites["proof20"][2], "proof20-combined-1216")
-        earlier = tuple(f"{key}-blind-20-1216" for key in TRIALS[: TRIALS.index(batch)])
+        earlier = tuple(trial_folder(key) for key in TRIALS[: TRIALS.index(batch)])
         suites[batch] = (
             f"{batch}-holdout-20-1216",
             ROOT / f"docs/answer-quality-{batch}-holdout.json",
@@ -74,7 +95,7 @@ def verify(base, *, batch="semantic"):
         "group counts",
     )
     known = [
-        json.loads(path.read_bytes())["compose_inputs"][0]["question"]
+        historical_question(base, path)
         for prior in ("definitions-60-1215", "definitions-extra-12-1215", *history)
         for path in sorted((base / prior / "answers").glob("*.json"))
     ]
@@ -152,22 +173,46 @@ def verify_charge(pair, call, case_id, number, spent, cap):
     return spent + fee
 
 
-def interrupted_charge(events, call, spent, cap):
-    """Audit the one archived interruption. Never authorize dispatch or estimate missing usage."""
-    identity = dict(n=77, case="H07")
-    cost = dict(**identity, model="qwen4-max", reserved=825380)
+@dataclass(frozen=True)
+class Interruption:
+    index: int
+    request: int
+    before: int
+    reserved: int
+    cap: int
+    kind: str
+    error: str
+
+    @property
+    def total(self):
+        return self.before + self.reserved
+
+
+INTERRUPTIONS = {
+    "proof20": [Interruption(7, 77, 2223904, 825380, 9800000, "chat_stream", "OpenAIConnectionError")],
+    "step30": [Interruption(15, 131, 3883372, 361500, 20000000, "chat", "OpenAITimeoutError"),
+               Interruption(31, 267, 7577554, 360840, 20000000, "chat", "OpenAITimeoutError")],
+}
+
+
+def interrupted_charge(events, call, spent, cap, *, batch="proof20"):
+    """Match only previously frozen failures. Never authorize a new request."""
+    require(events and events[0].get("n") in {f.request for f in INTERRUPTIONS[batch]}, "failure id")
+    failure = next(f for f in INTERRUPTIONS[batch] if f.request == events[0]["n"])
+    identity = dict(n=failure.request, case=f"H{failure.index:02}")
+    cost = dict(**identity, model="qwen4-max", reserved=failure.reserved)
     expected = [
-        dict(**cost, event="reserve", spent=2223904),
-        dict(**cost, event="settle", spent=3049284, charge=None),
-        dict(**identity, event="stop", spent=3049284, reason="unknown_usage"),
+        dict(**cost, event="reserve", spent=failure.before),
+        dict(**cost, event="settle", spent=failure.total, charge=None),
+        dict(**identity, event="stop", spent=failure.total, reason="unknown_usage"),
     ]
     require(
         events == expected
-        and spent == 2223904
+        and spent == failure.before
         and spent + cost["reserved"] <= cap
         and call["model"] == cost["model"]
-        and call["kind"] == "chat_stream"
-        and call["error"] == "OpenAIConnectionError"
+        and call["kind"] == failure.kind
+        and call["error"] == failure.error
         and call["status"] == "failed"
         and call["usage"] is None,
         "interrupted request",
@@ -175,54 +220,54 @@ def interrupted_charge(events, call, spent, cap):
     return spent + cost["reserved"]
 
 
-def verify_segments(base, report, frozen, plan, ledger_bytes):
-    """Verify the aggregate is a byte-for-byte union with no repeated question."""
+def verify_segments(base, report, frozen, plan, ledger_bytes, *, batch):
+    """Check every sealed prefix plus the suffix. No case may be repeated."""
+    failures = INTERRUPTIONS[batch]
     segments = frozen["segments"]
-    first, second = base / "proof20-blind-20-1216", base / "proof20-remaining-1216"
-    require(segments == report["segments"] and len(segments) == 2, "segment list")
+    require(segments == report["segments"] and len(segments) == len(failures)+1, "segment list")
+    stops = frozen["interruption"]
+    require(stops == report["interruption"], "interruption metadata")
+    if isinstance(stops, dict):
+        stops = [stops]
+    require(len(stops)==len(failures), "interruption count")
     combined = b""
-    for folder, ids in ((first, plan["ids"][:7]), (second, plan["ids"][7:])):
+    start = previous = 0
+    parent = None
+    names = ["blind-20", "remaining", "suffix"]
+    for i in range(len(segments)):
+        folder = base / f"{batch}-{names[i]}-1216"
         raw = (folder / "freeze.json").read_bytes()
-        require(sha(raw) == segments[folder.name], "segment freeze")
+        require(sha(raw)==segments[folder.name], "segment freeze")
         part = json.loads(raw)
         config = (folder / "plan.json").read_bytes()
         ledger = (folder / "ledger.jsonl").read_bytes()
-        require(sha(config) == part["plan"] and sha(ledger) == part["ledger"], "segment hashes")
+        require(sha(config)==part["plan"] and sha(ledger)==part["ledger"],"segment hashes")
         combined += ledger
-        for sub in ("answers", "started"):
-            hashes = {p.name: sha(p.read_bytes()) for p in (folder / sub).glob("*.json")}
-            require(
-                hashes == part[sub] == {i + ".json": frozen[sub][i + ".json"] for i in ids},
-                "segment cases",
-            )
-        if folder == first:
-            require(
-                part["plan"] == frozen["plan"]
-                and sha((folder / "run.py").read_bytes()) == plan["script"]
-                and part["stop"] == "unknown_usage"
-                and part["requests"] == 77
-                and part["spent"] == 3049284
-                and len(ledger.splitlines()) == 155
-                and json.loads(ledger.splitlines()[-1])
-                == frozen["interruption"]
-                == report["interruption"],
-                "interrupted segment",
-            )
+        if i == 0:
+            require(part["plan"] == frozen["plan"] and sha((folder / "run.py").read_bytes()) == plan["script"], "first plan")
         else:
             resume = json.loads(config)
-            require(
-                resume["runner"] == sha((folder / "remaining.py").read_bytes())
-                and resume["parent_freeze"] == part["parent"] == segments[first.name]
-                and resume["plan"] == frozen["plan"]
-                and resume["unstarted"] == ids
-                and resume["reserved_before"] == 3049284
-                and resume["remaining"] == 6750716
-                and part["stop"] is None
-                and part["requests"] == frozen["requests"]
-                and part["spent"] == frozen["spent"],
-                "continuation",
-            )
-    require(ledger_bytes == combined, "combined ledger")
+            fee = failures[i-1]
+            require(resume["runner"] == sha((folder / "remaining.py").read_bytes())
+                    and resume["parent_freeze"] == part["parent"] == parent
+                    and resume["plan"] == frozen["plan"] and resume["unstarted"] == plan["ids"][start:]
+                    and resume["reserved_before"] == fee.total and resume["remaining"] == fee.cap - fee.total, "continuation")
+        if i<len(failures):
+            failure=failures[i]
+            end=failure.index
+            require(part["requests"]==failure.request and part["spent"]==failure.total
+                    and part["stop"]=="unknown_usage"
+                    and len(ledger.splitlines())==2*(failure.request-previous)+1
+                    and json.loads(ledger.splitlines()[-1])==stops[i], "interrupted segment")
+        else:
+            end=len(plan["ids"])
+            require(part["stop"] is None and part["requests"] == frozen["requests"]
+                    and part["spent"] == frozen["spent"], "finished segment")
+        for sub in ("answers","started"):
+            hashes={p.name:sha(p.read_bytes()) for p in (folder/sub).glob("*.json")}
+            require(hashes==part[sub]=={c+".json":frozen[sub][c+".json"] for c in plan["ids"][start:end]}, "segment cases")
+        start, previous, parent=end,part["requests"],sha(raw)
+    require(combined==ledger_bytes,"combined ledger")
 
 
 def review(base, *, batch):
@@ -231,8 +276,8 @@ def review(base, *, batch):
 
     metadata = verify(base, batch=batch)
     key = {"semantic": "relations", "bound": "context19"}.get(batch, batch)
-    combined = batch == "proof20"
-    folder = base / ("proof20-combined-1216" if combined else f"{key}-blind-20-1216")
+    failures = {f.request:f for f in INTERRUPTIONS.get(batch, [])}
+    folder = base / trial_folder(key)
     package = base / (
         "semantic-holdout-20-1215" if batch == "semantic" else f"{batch}-holdout-20-1216"
     )
@@ -261,8 +306,8 @@ def review(base, *, batch):
     )
     require(frozen["stop"] is None and plan["cap_yuan"] == report["budget_yuan"], "incomplete run")
     raw = sealed("ledger.jsonl", frozen["ledger"])
-    if combined:
-        verify_segments(base, report, frozen, plan, raw)
+    if failures:
+        verify_segments(base, report, frozen, plan, raw, batch=batch)
     ledger = [json.loads(line) for line in raw.splitlines()]
     score_text = (ROOT / f"docs/answer-quality-{key}.csv").read_text(encoding="utf8")
     require(sha(score_text.encode()) == report["scores_lf_sha256"], "changed labels")
@@ -303,9 +348,10 @@ def review(base, *, batch):
         points += int(score["point1"]) + int(score["point2"])
         for call in row["calls"]:
             n += 1
-            if combined and n == 77:
-                require(case == "H07" and not answer and not value, "interrupted answer")
-                spent = interrupted_charge(ledger[cursor : cursor + 3], call, spent, cap)
+            if n in failures:
+                failure = failures[n]
+                require(case == f"H{failure.index:02}" and not answer and not value, "interrupted answer")
+                spent = interrupted_charge(ledger[cursor : cursor + 3], call, spent, cap, batch=batch)
                 cursor += 3
             else:
                 spent = verify_charge(ledger[cursor : cursor + 2], call, case, n, spent, cap)
@@ -340,14 +386,17 @@ def review(base, *, batch):
             "cumulative budget",
         )
         metadata["cumulative_yuan"] = report["cumulative_yuan"]
-        if combined:
+        if failures:
+            reserve=sum(f.reserved for f in failures.values())
+            held = sum(item.reserved for key, items in INTERRUPTIONS.items() for item in items
+                       if chain.index(key) <= chain.index(batch))
             require(
-                cap == 9800000
-                and frozen["reserved_unknown"] == 825380
-                and report["retained_yuan"] == 825380 / UNITS
-                and report["known_usage_yuan"] == (spent - 825380) / UNITS
-                and report["known_cumulative_yuan"] == (prior + spent - 825380) / UNITS
-                and report["usage"]["unknown_usage"] == 1,
+                cap == next(iter(failures.values())).cap
+                and frozen["reserved_unknown"] == reserve
+                and report["retained_yuan"] == reserve / UNITS
+                and report["known_usage_yuan"] == (spent - reserve) / UNITS
+                and report["known_cumulative_yuan"] == (prior + spent - held) / UNITS
+                and report["usage"]["unknown_usage"] == len(failures),
                 "retained reserve",
             )
             metadata["retained_yuan"] = report["retained_yuan"]

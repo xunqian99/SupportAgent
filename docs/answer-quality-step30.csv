@@ -1,0 +1,41 @@
+case_id,group,status,point1,point2,conclusion,cited,unsupported,strict,kind,answer_sha256,reason
+H01,seen,completed,1,1,1,1,0,1,通过,8dbe4af0ee88179712d3086b29031c5bebce3909580ec2f7878aff482fbdd4c4,默认未配置与整数秒都正确。
+H02,seen,partial,0,0,0,0,0,0,发布删句,21bff79bbe3936f671cd4533dd95026d66850e94f418fe35db5196b151678dcd,草稿区分两类组长，但最终没有回答。
+H03,seen,completed,1,1,1,1,0,1,通过,2718c0d042c31d94fbed48a47fa38f29e7dfb6e5f2f6ac4db99c0cc19299fd37,接管与关闭都有依据。
+H04,gap,partial,1,0,1,,0,0,发布删句,8f1d4ffb6c6094c369725c44002ac02b52e34c7b1eecf142c9cc80073279c8b1,只说核对成交，丢失按商品汇总件数。
+H05,seen,completed,1,1,1,1,0,1,通过,f21351a88315eadc64b769aeccfd4cf493c3eb41b8dd4e3b42ead2e39dd71dbb,创建文件与追加设置的文件正确。
+H06,seen,completed,1,1,1,1,0,1,通过,ec5978e289762b3ddffacf39aa4b3fc6617027a953deed8b9df2b19137a935e3,导入时机、语义和顺序正确。
+H07,seen,completed,1,1,1,1,0,1,通过,ac507077415220149abd17a73652859854bd7742386208596d876a04dc025ac7,证书与签发者的 DN 及空值条件正确。
+H08,seen,completed,1,1,1,1,0,1,通过,016f49ea05c2aaf788db806a8cafbcc0752c4ca68a0056e5501b6c4237f2e786,自定义登录和默认值正确。
+H09,gap,partial,1,1,1,,0,1,通过,7f7d9be34487c94ee473e3a930ed29aad60e25cb16e2df4e4f4f55d5bcf2682e,按昨日工作站事件配对先后，去重并识别漏采。
+H10,seen,completed,1,1,1,1,0,1,通过,d68c1d055915a6cb0f98b0d34eb7090e1e28dfb5bafc877651741ac08347aae0,OID 和三类进程正确。
+H11,seen,completed,1,1,1,1,0,1,通过,7152a32f8cfcf198bcfaaa54fd49f8be042b0d516975e3017b9ffd8c87f48fb5,默认类型和使用条件准确，补充的路由背景有出处但冗余。
+H12,seen,completed,1,1,1,1,0,1,通过,310296c2f4986c20e4a85b28df70d54e84dd6ffb9826cba5a9676e62d2270a6b,连接字符串及冲突优先级正确。
+H13,seen,completed,1,1,1,1,0,1,通过,7985afec7815e5f14f93e49647e29cc5245fb947c73956f57a7c2f430ab594c3,限长环形缓冲及三种情形正确。
+H14,gap,partial,0,0,0,,0,0,口径混淆,13e9dca84f8ac48dd9b78773525c9c0d36179c74857f0009d1f15cec548aa397,误把任务事件当作回答，未说明无法确定，未给按机房和日期统计请求的方法。
+H15,seen,failed,0,0,0,0,0,0,规划超时,e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855,首个请求超时，未生成答案，保留费用预留。
+H16,seen,completed,1,1,1,1,0,1,通过,93ae834af8ab3ec13e0127e33012cc70c41a71b6c4f87be0480bcdfd1bd9640a,排队耗时及关闭时为零正确。
+H17,seen,partial,1,1,1,1,0,1,通过,95d486a9641740924f0477c939a1f594a51bc0a5f9a143d0b6444bbcf53e7635,两秒与指数退避明确。
+H18,seen,completed,1,1,1,1,0,1,通过,6511a40820315c8b16ce1b5c3424ec872e9c648eabb12442693ac38e4c4f31b3,默认 fsync 和递归行为正确。
+H19,gap,partial,1,0,1,,0,0,发布删句,1d1e5d24febeeade52bc917573948fe6352d1a21d19e26515cd15e39a90bc356,未发布分子、分母和零分母处理。
+H20,seen,completed,1,1,1,1,0,1,通过,812305d33912cdf453fb4daa6abe1e0d2b2bfa7d6355a7fbf29537beb4dad21e,集群唯一性及解码溢写准确。
+H21,seen,completed,1,1,1,1,0,1,通过,501859b64d7272d61abb887550df0caa1375fb9d113d3103f8171e7e8b57004b,接收队列前缀和默认值准确。
+H22,seen,completed,1,1,1,1,0,1,通过,e91bce593553b17abbd349bbd7872a3ccc9d803ad4a350e06fc1204bd366e9fa,接受客户端委派凭据和默认关闭正确。
+H23,seen,completed,1,1,1,1,0,1,通过,dcd468e23a3dcc12a84d32c6dd96ed03109d9b34f605cd995e1f79a9d2af9d3e,服务器端口及数值正确。
+H24,gap,partial,1,1,1,,0,1,通过,41c75e3d038c963651ed33325a537f28dacc48132a4da7bc940b8c69616ca8df,按机器和任务取完成减开始，严格大于十分钟，缺失单列。
+H25,seen,completed,1,1,1,1,0,1,通过,38091c96d416da50a53cad92da36210065ea39a24c3517a681473da864d7b4ed,表和索引 OID 区别正确。
+H26,seen,completed,1,1,1,1,0,1,通过,d7fbbf03c3d78c9ef18ed2ffff4afd66086971707ceba874be7c3cac5b32421d,自动伸缩用途和类名正确。
+H27,seen,completed,1,1,1,1,0,1,通过,10849042f411838d97f922354c343010ef95b66fa028f6cf39713529e6d12858,禁止提示及没有口令时失败准确。
+H28,seen,completed,1,1,1,1,0,1,通过,c4e7f48a51f89705b3a6f501557429aae8d7254c7273e219db1671994199764c,默认 classic 和 quorum 的支持范围正确。
+H29,gap,partial,1,0,1,,0,0,发布删句,b56a39e72b24dc94080d0609f2341051af230ab113aa14a31a1b82ce5402a4aa,省略了按邮件取首次尝试与成功筛选。
+H30,seen,completed,1,1,1,1,0,1,通过,35bc33f223a7bf33a13f1cbb9b8880c5d5cadafb7c76403c7ea551f677f0a039,权限对象和八进制前缀准确。
+H31,unseen,failed,0,0,0,0,0,0,规划超时,e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855,首个请求超时，未生成答案，保留费用预留。
+H32,seen,completed,1,1,1,1,0,1,通过,e3a46a40c4243d978bf211866128d4ce0753ce901c34dfa4fa0237dab8281f83,写出与同步的两个请求以及同步条件有依据。
+H33,seen,completed,1,1,1,1,0,1,通过,9af4402a44395e2252fdf5630e6fb3d2df52738e1708b0149e01e7461b21fc8f,RabbitMQ 与 None 准确。
+H34,gap,partial,1,0,1,,0,0,发布删句,701891ff1ec7ecf64cd70dd06f41541f95684d81f2492bba93ae38b233fd32f3,只列流水，未按项目统一单位后合计排序。
+H35,seen,completed,1,1,1,1,0,1,通过,6b1b56999d546d17c6e36db977db855457a7a09e228d8fbff5e88515cb94c6ed,认证主体及空值条件正确。
+H36,seen,completed,1,1,1,1,0,1,通过,3287bd70a8c5e3fff6d8fb7ec14bbf7066df50869dd9117f7971599fc8250395,读一致性和 LOCAL_QUORUM 正确。
+H37,seen,completed,1,1,1,1,0,1,通过,12db95890b58270031279cd57e1231f14ab6352a235e1b5aba1f239862034009,临时 DH 以及内置参数正确。
+H38,seen,completed,1,1,1,1,0,1,通过,fbbac16240fc6efac16471b510776869a2d7c49a3d7e25bed25bca72ca4d3e6d,工作进程和默认标准输出明确。
+H39,gap,partial,1,1,1,,0,1,通过,a7061f824bb7edf42af8863c0126e64e3e7fed7590f39e0e349863721d888fa1,同仓库同关联标识的多次实际完成，排除重复采集并区分事件数。
+H40,seen,completed,1,1,1,1,0,1,通过,f84767322ce19358f6e91da6e3d4207aa8e116a1f96c2fe49e3e9e8b78dc8f81,后端进程号及应用名称正确。
