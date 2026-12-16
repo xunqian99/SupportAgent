@@ -1,0 +1,171 @@
+{
+  "paraphrases": {
+    "dev-doc-01": [
+      "启动 worker 要用什么选项指定队列？生产者路由应如何匹配？",
+      "怎样让 worker 只接收指定队列的任务，发任务那边也把消息投到同一个地方？",
+      "消费者启动参数怎么写才能和发布端的投递规则对得上？"
+    ],
+    "dev-doc-05": [
+      "自定义队列写入后，生产者和消费端的配置怎样核对？",
+      "应用里已经加了自定义队列。怎么检查发任务的程序和 worker 对它的定义一致？",
+      "配置好了队列名，发消息的应用和接活的进程各要比对什么才能确认没有配岔？"
+    ],
+    "holdout-doc-01": [
+      "远程连接排查时怎样核查 PostgreSQL 的 listen_addresses 和 port，两项是什么含义？",
+      "PostgreSQL 的 port 和 listen_addresses 分管什么？外部机器连不上时，该怎样检查部署设置？",
+      "从别的主机访问 PostgreSQL 时，listen_addresses 与 port 有什么区别，实际配置该怎么核实？"
+    ],
+    "holdout-gap-01": [
+      "没有链路时间戳和请求时延样本，可以直接算端到端分位数吗？",
+      "请求耗时与链路起止记录都缺失，系统整体的 P95 能确定吗？",
+      "缺少请求明细，也没有记录每一段的时间，能准确说出全链路第 99 百分位需要多久吗？"
+    ],
+    "extra-01": [
+      "worker_max_memory_per_child 与 worker_max_tasks_per_child 分别按什么限制轮换？默认有限制吗？",
+      "进程何时被替换？请比较 Celery 的 worker_max_memory_per_child 和 worker_max_tasks_per_child，没配这两项会怎样？",
+      "Celery 里 worker_max_tasks_per_child、worker_max_memory_per_child 是看什么决定换进程的？不填的话有没有封顶？"
+    ],
+    "extra-02": [
+      "task_compression 支持哪些方式？Celery 的任务消息默认会压缩吗？",
+      "Celery 的 task_compression 不设置时消息会被压缩吗？可用算法有哪些？",
+      "发任务没动过 task_compression，会直接发原文还是先压缩？想换的话有哪些选项？"
+    ],
+    "extra-05": [
+      "PostgreSQL 异步复制切换备机为何可能丢失已提交数据？同步复制要付出什么代价？",
+      "PostgreSQL 备库接管时，已提交事务为什么可能丢？比较异步和同步复制的取舍。",
+      "PostgreSQL 异步主备切换后，提交过的记录怎么会少了？改成同步有什么成本？"
+    ],
+    "extra-10": [
+      "worker 的 ping 有回复，但队列列表没返回，如何分别判断远控和订阅？",
+      "能收到 pong 却看不到消费队列，哪些控制能力能确认，具体订阅能否下结论？",
+      "节点对 ping 有响应，可是查不到监听的队列，控制链路和消费订阅分别能说明什么？"
+    ],
+    "extra-12": [
+      "员工反馈响应慢，是否由机房操作造成？怎样核实？",
+      "同事抱怨系统卡顿，能直接说是某机房的维护引起的吗？应该查什么？",
+      "只有用户说速度变差，能把问题算在某个机房的改动上吗？需要拿哪些材料验证？"
+    ]
+  },
+  "pairs": [
+    {
+      "family": "支持性",
+      "examples": [
+        [
+          "image_reader",
+          "format_zip",
+          "format_csv"
+        ],
+        [
+          "stream_writer",
+          "mode_bulk",
+          "mode_safe"
+        ]
+      ],
+      "question": "{a} 是否支持 {b}？",
+      "claims": [
+        "{a} 支持 {b}",
+        "{a} 可以支持 {b}"
+      ],
+      "evidence": [
+        [
+          "{a} supports {b}. {a} does not support {c}.",
+          "{a} does not support {b}. {a} supports {c}."
+        ],
+        [
+          "The {b} option is supported by {a}. The {c} option is not supported by {a}.",
+          "The {b} option is not supported by {a}. The {c} option is supported by {a}."
+        ]
+      ]
+    },
+    {
+      "family": "时间单位",
+      "examples": [
+        [
+          "render_delay",
+          "13",
+          "buffer_delay"
+        ],
+        [
+          "read_window",
+          "26",
+          "flush_window"
+        ]
+      ],
+      "question": "{a} 的默认时长是多少？",
+      "claims": [
+        "{a} 默认为 {b} 秒",
+        "{a} 默认采用 {b} 秒"
+      ],
+      "evidence": [
+        [
+          "{a} defaults to {b} seconds. {c} defaults to {b} milliseconds.",
+          "{a} defaults to {b} milliseconds. {c} defaults to {b} seconds."
+        ],
+        [
+          "By default, {a} is {b} seconds and {c} is {b} milliseconds.",
+          "By default, {a} is {b} milliseconds and {c} is {b} seconds."
+        ]
+      ]
+    },
+    {
+      "family": "默认值",
+      "examples": [
+        [
+          "page_count",
+          "41",
+          "64"
+        ],
+        [
+          "buffer_count",
+          "18",
+          "82"
+        ]
+      ],
+      "question": "{a} 的默认值是多少？",
+      "claims": [
+        "{a} 的默认值为 {b}",
+        "{a} 默认取值是 {b}"
+      ],
+      "evidence": [
+        [
+          "{a} ¶\n\nDefault: {b}.\n\npeer_count ¶\n\nDefault: {c}.",
+          "{a} ¶\n\nDefault: {c}.\n\npeer_count ¶\n\nDefault: {b}."
+        ],
+        [
+          "The default value of {a} is {b}. The default value of peer_count is {c}.",
+          "The default value of {a} is {c}. The default value of peer_count is {b}."
+        ]
+      ]
+    },
+    {
+      "family": "必要条件",
+      "examples": [
+        [
+          "audit_sink",
+          "archive",
+          "file_writer"
+        ],
+        [
+          "trace_agent",
+          "monitoring",
+          "time_source"
+        ]
+      ],
+      "question": "没有 {a} 能否运行 {b}？",
+      "claims": [
+        "{a} 是运行 {b} 的必要条件",
+        "运行 {b} 离不开 {a}"
+      ],
+      "evidence": [
+        [
+          "{a} is required for {b}. {c} is optional.",
+          "{a} is optional for {b}. {c} is required."
+        ],
+        [
+          "{b} cannot run without {a}. It can run without {c}.",
+          "{b} can run without {a}. It cannot run without {c}."
+        ]
+      ]
+    }
+  ]
+}
