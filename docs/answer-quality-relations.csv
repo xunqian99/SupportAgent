@@ -1,0 +1,21 @@
+case_id,group,status,point1,point2,conclusion,cited,unsupported,strict,kind,answer_sha256,reason
+H01,seen,partial,0,1,0,1,0,0,发布删句,100033248e4e99796d0e28742458f1088fe03790855051007c1c8deaf52b8fa9,回答写明目标目录及 tar 基础归档位置，但没有说创建 standby.signal。第一条草稿带两个选项名，D3.1 的正文不含选项标题，整句被删。
+H02,unseen,partial,1,1,1,1,0,1,通过,599b87396b8af84c215c32c7962f147453d2f11a93931f4b79b934d067c7768f,给出整数秒、空闲超过间隔、自动 PING 和检查响应后再发命令，重试说明有依据。
+H03,gap,partial,1,0,1,,0,0,补证不全,e81c37365c98cae0fe560ced4fbfdb1d0b7e20df6ec8d513282ab7271b95b4b2,拒绝用教程断言重复入账，也提到了流水笔数。请求身份和输入哈希不足以串起同一退款的多次处理、幂等记录与成功入账。
+H04,unseen,partial,1,1,1,1,0,1,通过,7bdcac22aa828e2b068481b19247b7b61f079de7cc0d9dc72d182484bbbc20f6,明确发送新消息，保留原任务 ID 与队列，并说明结果实例可追踪重试状态。
+H05,seen,partial,1,1,1,1,0,1,通过,b62412d3c8c90e59b1c6cb41d2edd2d83c0836c9cb8d31a5db9bb9d957b8eda8,认证逾时关闭连接，未写单位按秒，完全未配置时为一分钟。
+H06,seen,partial,1,1,1,1,0,1,通过,5e92f37c28661ab83fa9126c2c3c98fb1f8e3be74db2a5ac094049c18d174993,直接执行与发消息的差异清楚，说明了 delay 的限制和 apply_async 的作用。
+H07,unseen,completed,1,1,1,1,0,1,通过,be8a0f6224be294ba1d216725de5f357b6777ae7185fa962c470ecbb6225cacd,说明每个后端或 WAL 发送进程的 SSL 统计以及 pid 关联。保留的是活动视图字段定义原文缺口，没有否定关联方式。
+H08,unseen,completed,1,1,1,0,0,0,引文缺标题,186c7631086dbad54c7078be6a6dd34511f2b05b8c7282f17f2e81b7647ae9e8,两点均答对。D1.1 从收集日志的正文开始，未含 fetch 标题，无法仅靠所选引文确认该段归属。
+H09,seen,completed,1,1,1,1,0,1,通过,156e24807338a93190834cfe801c0f673124aaadd2800e3b9eff82c0a7cb8bbb,说明本地阻塞、已求值的结果及三个开关的组合，明确默认不持久化。
+H10,gap,partial,1,1,1,,1,0,额外断言,ec3f9d8f7b8e92dcb3f80ecab229852df30396bf3b88955a7c14e9218667a124,拒绝估算并提出按周核对清单、落盘占用与压缩方式，但把部分文件可能仅含变更块扩大到整个增量备份。
+H11,gap,partial,1,0,1,,0,0,补证不全,552207ce79c97008aea0f42153e9402be03030ef4f704941369e9dce4523a9cd,明确无法由手册推出当前吞吐率。仅建议重新采样，缺少同实例同区间的命令计数差或等效监控。
+H12,seen,partial,1,1,1,1,0,1,通过,b9de1435e68a422bceef54d733e6c59ea0b58200b192ce27aab678ee9a7cd3e4,说明单机重启同步、全部重启后内存列表丢失，以及用 --statedb 持久化。
+H13,seen,partial,0,0,0,0,0,0,发布删句,52c20768a8e0d2d4d749d3e493058fa8b0167926adbfc2adc4f4803a369360b1,D3.1 和草稿都含 bytes 与 decode_responses=True。默认值字面检查拒绝第一句，最终只剩边界和建议。
+H14,seen,partial,1,0,1,1,0,0,评分点未全,b4631378df3aa8824e9c5bfac3b75ea305660ffa73ae4f6b2b1f08ffdc912a50,答对上一条查询的开始时刻及无事务时为 NULL，未说明 xact_start 本义为当前事务开始时刻。
+H15,unseen,partial,1,1,1,1,0,1,通过,4ccf172e60681a73b49aeeda4ed1216b1c4eba1afa1c036fc6c5d10d9bd86ed4,说明排队减少往返及 transaction 控制原子性，另列集群实现并引用对应说明。
+H16,unseen,partial,0,1,1,1,0,0,评分点未全,654b73515de7b5fe11200de6ac4d16f44553383db9ef89a23b91ea8128195e72,给出执行后确认及退出或信号例外，未交代原评分点中的任务幂等前提。
+H17,unseen,partial,1,0,1,1,0,0,评分点未全,52efdcebf33b94da4d1ebc2c23fb44b92a1fbe11ad172c11c034aa6302d07c0a,有等待确认、重投、一小时和 broker_transport_options，正文没给出确切的 visibility_timeout 键名。
+H18,gap,partial,1,1,1,,0,1,通过,f060c0200f9232a8a76a064d18e1d85cfc2eb17c37c1fe5cabd0545bb5f5d8c6,保留昨晚的清单与数量结论，提出对齐环境、时间窗、撤销事件及任务 ID 去重，并核对保留期限。
+H19,unseen,completed,1,1,1,0,0,0,引文缺上文,33e6522192265f6989f240a51e30df2deca49d885c52dea09a2f8ec8992fbdfe,回调时机、结果要求和 RPC 限制均正确。额外的轮询说法依赖 D2.2，选中的 D2.3 从 This 开始，缺少所指机制。
+H20,seen,partial,1,1,1,1,0,1,通过,a2e45766927124d13a34b2f84f4aa7e60f26cd35ef99a56a8e701180bda9795c,说明无网络活动至发送保活消息的时长，区分系统默认值和 Windows 上的两小时。
