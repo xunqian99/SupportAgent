@@ -1,0 +1,41 @@
+case_id,group,status,point1,point2,conclusion,cited,unsupported,strict,kind,answer_sha256,reason
+H01,seen,completed,1,1,1,1,0,1,通过,4f8295af94e82fa2ba1b397c4286b17fe63b95fc70a8ac00a8bff74c24216cb0,默认文件名和上次运行时间准确。
+H02,seen,partial,1,0,0,1,0,0,发布删句,1a3b8937f9bb81f59db058b2a6028afe8278920d4fe06a60263fa2db2ce33ea4,主机名反查准确，丢失非空的两项条件。
+H03,seen,completed,1,1,1,1,0,1,通过,ad829a486b39681d4fdaed4d00f164481ce06217c9e6f041759d61e2e3d1283c,连接有效性和返回类型准确。
+H04,gap,partial,1,1,1,,0,1,通过,431983632122323ed67a9e2a3e40cbaf8af400676aab5b975551f606376b6bca,拒绝判断排名，说明原始日志、时间窗、客户端分组、去重并处理并列。
+H05,unseen,completed,1,1,1,1,0,1,通过,50a4ba5cbbbdcd74ffa31c4d272d5c76ce283ee3e4e09247d4c230bd9b8c195b,给出秒及 None 永不过期，删除指上文说的到期清理。
+H06,seen,partial,1,1,1,1,0,1,通过,d40a9503d1be8aa434762ea4a4ae45c77838b3bb0c36a4e68ab34fdcfd42449e,区分事务与溢出次数，保留重复溢出说明。附加建议提及的差值可更明确。
+H07,seen,partial,0,1,0,1,0,0,发布删句,53a055c51373191de4b483c823c3ca3e9694ca1d642c97e32f0142bbd4043b71,说了防止创建新连接，未交代设置阻塞池的维护标记。
+H08,unseen,completed,1,1,1,1,0,1,通过,e570a44c2ff714be6a76ae2e83d37d4a019a5a483684a1991887925f3a75b304,线程和连接池默认大小均准确。
+H09,gap,partial,1,0,1,,0,0,口径混淆,23380335cca33cc2e609d1bffd605cb576b3ae36cef4fe46d06024b08c47c89a,拒绝给出清单，但只取返回后的成功回执，没有核对回执标识和首条与重复回执，还引入无关分母。
+H10,seen,completed,1,1,1,1,0,1,通过,8a5d5f6b6f69220a022fa9bb743b96810278d85dabf8eff7b23d6aa937924255,客户端未确认后重传与秒均明确。
+H11,unseen,completed,1,1,1,1,0,1,通过,768f44b17aaea46820d13e211575ead886c87b7205dffff04652055191f506b4,默认值和其他节点重试准确。
+H12,seen,completed,1,1,1,1,0,1,通过,96580186c46ae5d2823d745b01c69b5cffa804ee45d6fd67edcef2f39876693f,取连接但不保证连通。
+H13,seen,partial,1,0,0,1,0,0,发布删句,9961fab95bcd4afb28fb4894542a06e0f124acc2e8b7a390a9b2035cf326430f,启动与关闭答对，遗漏进度报告前提。
+H14,gap,partial,1,0,1,,0,0,发布删句,da8c995cb091cbebcadd3270c8cad5459ad7fea7104312335911fb1bae28cab8,能按身份关联，但具体存活时间和平均值算法被过滤。
+H15,seen,completed,1,1,1,1,0,1,通过,3b5aa9bb1e0d7e24f914ecd3779276da98577c16451c6f7291107ecffcd62b8a,默认 prefork，明确 gevent 用 -P 及原因。
+H16,seen,completed,1,1,1,1,0,1,通过,af48c50a3fddf3893a2c910e4cc8813a9d6b15618e26450fa76756a583135746,顶层事务和不计子事务均明确。
+H17,seen,completed,1,1,1,1,0,1,通过,732911875a157ee3d0bb517e563224a5245611781f5ece33accc496c70177bc1,另一处同名方法直接支持设置自定义响应回调与返回 None。
+H18,seen,completed,1,1,1,1,0,1,通过,3c0563ae9e87d0e99c350d1ef0b355e429a4f56f0e610ac4a0f8f3e239f04049,改写属性、方法、字典与注解对象列表均有原文。
+H19,gap,partial,1,1,1,,0,1,通过,13c3ad09c469f2b8d4ecc7b4c26c29bc707e5907e0469a927a3d6ae8ebf0cea1,区分意图与实际入队，按队列、窗口分组计数并去重。
+H20,seen,completed,1,1,1,1,0,1,通过,47bcb6ebd24781a8aba7af0e5b011f9ab2e7151689578306730609ad84177655,两种扫描和最近事务结束时间均正确。
+H21,seen,completed,1,1,1,1,0,1,通过,88ea9ae5cf54ab55291426f19cd05c288eedb9a69e6c197ea4c65aa1eb05afbe,连接范围与默认关闭准确。
+H22,seen,completed,1,1,1,1,0,1,通过,55d0b26a75f35572f82013c64422028fec9749da957179c1f97566178219eb87,启动时间线、最近收取落盘位置与初值均正确。
+H23,seen,completed,1,1,1,1,0,1,通过,b09fcbc560241290c8965f8905dc65091bb7464e8efffd9b58516f89d6ef215b,另一处同名文档支持模块及命名空间和函数名字符串。
+H24,gap,partial,1,1,1,,0,1,通过,beffde237f6a230218443176eb79b4e0af88684f66257b7252aabd82be403203,逐节点排序去重，成功时清零，处理缺失并找出连续三次。
+H25,seen,partial,1,0,0,1,0,0,发布删句,03c5d1db6668ecc8f9a64c6d80c17a8f40597007cde590afd317766afe6b74ff,显式限速也失效正确，但默认值对应的行为被删。
+H26,seen,completed,1,1,1,1,0,1,通过,04b988db9f1244f639db20c49adf1e5e9e6fcc848c57316e78c62aa19c65ecc2,SLRU 块的读和写分别给出。
+H27,seen,completed,1,1,1,1,0,1,通过,92bdead32ca45b475e14695fda3dfcf5a41d0485e8b261e3f99080928555bb3d,默认关闭和大量任务时可能大幅影响性能有出处。
+H28,seen,completed,1,1,1,1,0,1,通过,671583014c2bf427512844e1d47aa65b150ca3c04cf22fc22c63634670f2f91d,用于设定以及登记的位置正确。
+H29,gap,partial,1,1,1,,0,1,通过,1652e2b83f96acdebc0e482c9f14fac58340bae2d8af01b77ff3568cacdbd27f,按实际返回时间分桶计数，取峰值、去重并保留缺失。
+H30,seen,partial,0,1,0,1,0,0,发布删句,7d912c1fe37d3cac61627d54264e28bd0522fc94f006d315ccfe1f1f7ffd4b6a,NULL 说对了，没有交代阻止总量预估。
+H31,seen,completed,1,1,1,1,0,1,通过,9872aa477228cc7b69a6b18f5d8414517f205b2b60b2d31c384e0bc4c5086e40,默认间隔及作用明确。
+H32,seen,completed,1,1,1,1,0,1,通过,a0cc4090ceff16ff3a4fecf2d175b8d4dc90d0505722f0718717099b0b3e09b8,进行中事务的流式发送与多次计数明确。
+H33,unseen,completed,1,1,1,1,0,1,通过,f69cf9c6552c4bb645b8b2d410037191aa09c389e39b44d8e73e6418f6a6b57a,分别是键空间、表或列族，额外默认值有依据。
+H34,gap,partial,1,0,1,,0,0,口径混淆,ea3b597b77bcf22ec2c402f349e771e9ad44a41288aeaaf5d50dc47f7f01786d,拒绝判断订单名单，但核对发布和工作进程无法证明支付通知已收到。
+H35,seen,partial,1,0,0,1,0,0,发布删句,8c016d82c4eaeebba63bee4c7099d6e3675183de32248742f19d0aabdbd01bf8,只说了上限，遗漏空串的意义。
+H36,seen,completed,1,1,1,1,0,1,通过,28f5a647ea5f755db177559a0c1d0829f7ee3eec8f7f41f7de32802b80843c70,区分定时与每次发送后同步。
+H37,seen,completed,1,1,1,1,0,1,通过,2f34e1c0a88cbc6c0c775c4cc8146a11a2d31872e2d6425f0fcabc951ea6fbbf,初始化清零和存在性检查分别明确。
+H38,seen,completed,1,1,1,1,0,1,通过,e1621e3b71448bbe7e2daf07ad58da7347c231db70b2980db02b2c6dda3b4125,两种代理与默认值准确。
+H39,gap,partial,1,1,1,,0,1,通过,08ce962990869f3128f0ef4a6e2ae4784dd425e0bbd4e86f840917d546b5a76a,按请求、时窗配对时间并筛选超过阈值，单列缺失。
+H40,seen,completed,1,1,1,1,0,1,通过,8b8fbbdd0f5244b253933be65024c2cbf50c841f9d4bc55a5e828e5ed3187c3e,默认关闭和连接重试为假时不能工作均正确。
