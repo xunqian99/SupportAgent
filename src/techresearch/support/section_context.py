@@ -15,6 +15,8 @@ _PARTIAL = re.compile(
 
 
 def preserves_scope(statement, quote):
+    if "缺省" in statement and not re.search(r"default|默认|缺省|unless specified", quote, re.I):
+        return False
     for clause in re.split("[，。；]", statement):
         limit = re.search("仅含|只含|只包含|仅包含|全都|一概", clause)
         if (
@@ -136,8 +138,21 @@ class Heading:
     span: dict
     names: frozenset[str]
 
+    def matches(self, text):
+        terms = re.findall(r"(?<![A-Za-z0-9_-])-{0,2}[A-Za-z][A-Za-z0-9_-]*", text)
+        return bool(self.names.intersection(terms))
 
-def heading_for(key, entries, delivered, boundaries, statement, question):
+    def conflicts(self, statement, question, body):
+        # Plain mode names may lack the punctuation of a command flag.
+        # Do not give a different named subject this mode's description.
+        first = re.match(r"[A-Za-z][A-Za-z0-9_]+", statement)
+        if not first or first[0] in self.names:
+            return False
+        word = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(first[0])}(?![A-Za-z0-9_])")
+        return bool(word.search(question) and not word.search(body))
+
+
+def heading_for(key, entries, delivered, boundaries):
     """Only a named option declaration can supply its own missing option name."""
     selected = entries[key]
     current = selected["citation"]
@@ -178,11 +193,6 @@ def heading_for(key, entries, delivered, boundaries, statement, question):
         return None
     names = frozenset([alias, name] if alias.startswith("-") else [name])
 
-    def names_in(text):
-        return set(re.findall(r"(?<![A-Za-z0-9_-])-{0,2}[A-Za-z][A-Za-z0-9_-]*", text))
-
-    if not names.intersection(names_in(statement)) or not names.intersection(names_in(question)):
-        return None
     return Heading(
         other,
         dict(

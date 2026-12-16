@@ -701,12 +701,15 @@ class GroundedAnswer:
             headers = []
             heading = None
             if self.sections and type(fragment) is int and not end:
-                if fragment == 1:
-                    heading = section_context.heading_for(
-                        key, self.entries, self.delivered, self.boundaries, statement, self.question,
-                    )
                 source = self.delivered.get(key, {}).get("citation", {}).get("passages", {})
-                statement = section_context.literal_behavior(statement, source.get(f"{key}.{fragment}", ""))
+                body = source.get(f"{key}.{fragment}", "")
+                if fragment == 1:
+                    option = section_context.heading_for(key, self.entries, self.delivered, self.boundaries)
+                    if option and option.conflicts(statement, self.question, body):
+                        return None
+                    if option and option.matches(statement) and option.matches(self.question):
+                        heading = option
+                statement = section_context.literal_behavior(statement, body)
             schemes = []
             if self.coverage and "://" in statement:
                 schemes = re.findall(r"(?<![a-zA-Z0-9_-])(?:redis|rediss)://", statement)

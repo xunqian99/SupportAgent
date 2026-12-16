@@ -347,3 +347,22 @@ async def test_generic_schedule_does_not_need_counter_arithmetic():
         "无法判断作业执行状态 [LIMIT]", "Definitions.", question="每天重复的计划会阻塞吗？"
     )
     assert "累计计数" not in result.answer
+
+
+@pytest.mark.parametrize("name,ok", [("merge", True), ("split", False)])
+async def test_named_mode_cannot_borrow_a_neighboring_mode(name, ok):
+    title = "Page styles\n\nm\n\nmerge"
+    data, entries = packet(
+        title, "Combines both pages into one.", question=f"{name} 操作有什么作用？"
+    )
+    border = ("ver", "file", len(title), len(title) + 2)
+    answer, _ = await publish(
+        data, entries, f"{name} 合并两个页面 [D2.1]\nEND", boundaries=[border]
+    )
+    assert ("合并两个页面" in answer) == ok
+
+
+@pytest.mark.parametrize("spelling", ["默认", "缺省"])
+async def test_default_synonyms_need_identical_support(spelling):
+    result = await show(f"导出表格{spelling}按列分组 [D1.1]", "Some reports group columns.")
+    assert "按列分组" not in result.answer
