@@ -160,7 +160,7 @@ class Heading:
         return bool(word.search(question) and not word.search(body))
 
 
-def heading_for(key, entries, delivered, boundaries, *, inline=False):
+def heading_for(key, entries, delivered, boundaries, *, inline=False, attribute=False):
     """Only a named option declaration can supply its own missing option name."""
     selected = entries[key]
     current = selected["citation"]
@@ -189,7 +189,7 @@ def heading_for(key, entries, delivered, boundaries, *, inline=False):
     other, entry = candidates[0]
     c = entry["citation"]
     source = c["quote"]
-    match = _HEADING.search(source)
+    match = _ATTRIBUTE.search(source) if attribute else _HEADING.search(source)
     if not match and inline:
         match = _INLINE.search(source)
     if not match or c["start"] + len(source) != c["end"] or c["start"] < 0:
@@ -198,7 +198,7 @@ def heading_for(key, entries, delivered, boundaries, *, inline=False):
     span = passage_span(entry, delivered[other], last, last, grouped=True)
     if not span or match.start("heading") < span[0]:
         return None
-    alias, name = match["alias"], match["name"]
+    alias, name = match.groupdict().get("alias", ""), match["name"]
     if alias.startswith("-") != name.startswith("--"):
         return None
     names = frozenset([alias, name] if alias.startswith("-") else [name])
@@ -251,3 +251,111 @@ def antecedent(entry, delivered, number, witness):
         return None
     start = c["start"] + span[0] + previous.rindex(text)
     return dict(start=start, end=start + len(text), quote=text)
+
+
+def exclusive_supported(statement, source):
+    """Do not turn a sufficient condition into a necessary one."""
+    exclusive = re.search(r"只有([^。]{1,75}?)才", statement)
+    if not exclusive:
+        return True
+    terms = set(re.findall(r"[A-Za-z][A-Za-z0-9_]+", exclusive[1]))
+    for sentence in re.split(r"[。;；]|\.(?:\s+|$)", source):
+        if not re.search(r"\bonly (?:when|if|for|on|with)\b|只有.+才", sentence, re.I):
+            continue
+        if terms <= set(re.findall(r"[A-Za-z][A-Za-z0-9_]+", sentence)):
+            return True
+    return False
+
+
+# A typed attribute heading must terminate the preceding passage. A mere
+# identifier or a mention inside an example does not establish ownership.
+_ATTRIBUTE = re.compile(
+    r"(?:^|(?:\r?\n){2})(?P<heading>(?:[A-Za-z][A-Za-z0-9_]*\.(?:\r?\n){2})?"
+    r"(?P<name>[a-z][a-z0-9]*(?:_[a-z0-9]+)+)(?:[ \t]+|(?:\r?\n){2})[¶#])\s*\Z"
+)
+_TYPED = re.compile(r"^(?:A|An) (?:number|boolean|integer|string|float)\.")
+_UNITS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}
+_ZH = {"秒": 1, "分钟": 60, "小时": 3600, "天": 86400}
+
+
+def _duration(statement, body):
+    """Accept a second representation only with an explicit, exact equivalence."""
+    pair = re.search(
+        r"\bin (seconds|minutes|hours|days)\b[^.]{0,90}\. By default, this option is set to "
+        r"(\d{1,8})\s*, which is (\d{1,8}) (seconds?|minutes?|hours?|days?)\.",
+        " ".join(body.split()),
+    )
+    if not pair:
+        return None
+    first = int(pair[2]) * _UNITS[pair[1][:-1]]
+    second = int(pair[3]) * _UNITS[pair[4].removesuffix("s")]
+    if first != second or len(re.findall(r"\bdefault\b", body, re.I)) != 1:
+        return None
+    amounts = re.findall(r"(\d{1,8})\s*(秒|分钟|小时|天)", statement)
+    if not amounts or any(int(n) * _ZH[unit] != first for n, unit in amounts):
+        return None
+    unit = {"seconds": "s", "minutes": "min", "hours": "h", "days": "d"}[pair[1]]
+    return pair[2], unit
+
+
+def declaration(key, number, statement, question, entries, delivered, boundaries):
+    """Pair a proven heading with just its first paragraph, excluding the next topic."""
+    entry = entries[key]
+    c = entry["citation"]
+    packet = delivered.get(key, {})
+    if c.get("position_verified") is not True:
+        return None
+    selection = passage_span(entry, packet, number, number, grouped=True)
+    if not selection:
+        return None
+    start, end = selection
+    body = _BREAK.split(c["quote"][start:end], maxsplit=1)[0].rstrip()
+    if not body.endswith((".", "。")) or _NEWTOPIC.match(body) or len(body) < 12:
+        return None
+    typed = bool(_TYPED.match(body))
+    if number == 1:
+        title = heading_for(key, entries, delivered, boundaries, attribute=typed, inline=not typed)
+    else:
+        before = passage_span(entry, packet, number - 1, number - 1, grouped=True)
+        if not before or before[1] != start:
+            return None
+        previous = c["quote"][before[0] : start]
+        match = (
+            _ATTRIBUTE.search(previous)
+            if typed
+            else _HEADING.search(previous) or _INLINE.search(previous)
+        )
+        if not match:
+            return None
+        names = {match["name"]}
+        if not typed:
+            if not match["alias"].startswith("-") or not match["name"].startswith("--"):
+                return None
+            names.add(match["alias"])
+        offset = c["start"] + before[0] + match.start("heading")
+        title = Heading(
+            key,
+            dict(quote=match["heading"], start=offset, end=offset + len(match["heading"])),
+            frozenset(names),
+        )
+    if not title or not title.matches(question) or not title.matches(statement):
+        return None
+    if title.conflicts(statement, question, body):
+        return None
+    duration = None
+    if typed:
+        name = next(iter(title.names))
+        if re.search(r"password|credential|secret|token|private|api_key", name, re.I):
+            return None
+        if body.startswith("A boolean."):
+            states = re.findall(
+                rf"(?<![A-Za-z0-9_]){re.escape(name)}\s*=\s*(True|False)(?![A-Za-z0-9_])", statement
+            )
+            conditions = re.findall(
+                r"\bIf this option is set to (True|False)\s*,", " ".join(body.split())
+            )
+            if len(states) != 1 or states != conditions:
+                return None
+        elif "默认" not in statement or not (duration := _duration(statement, body)):
+            return None
+    return title, body, duration

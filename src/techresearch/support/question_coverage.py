@@ -134,7 +134,9 @@ def _setting_keys(question, entries, delivered, visible, *, intent):
         yield source.item(f"手册示例在 {setting} 中使用的键名为 {option}")
 
 
-def missing_facts(question, entries, delivered, visible, *, witnesses=None, sections=False, intent=False):
+def missing_facts(
+    question, entries, delivered, visible, *, witnesses=None, sections=False, intent=False
+):
     if sections:
         yield from _setting_keys(question, entries, delivered, visible, intent=intent)
     defaults = bool(re.search("默认|缺省", question))
@@ -270,3 +272,36 @@ def assumes_record(text):
             r"(?:这份|该|上述|本次)(?:失败|异常|超时|缺失)(?:的)?(?:归档|日志|记录|样本)", text
         )
     )
+
+
+def operational_gap(question):
+    """A question about actual measurements with explicitly missing observations."""
+    if not re.search(
+        r"(?:仅凭|只凭|光靠|只靠|只给|只有|只看|仅有|仅根据|单靠).{0,28}"
+        r"(?:手册|指南|文档|说明|教程|配置|资料)|只知道|仅知道|"
+        r"(?:没有|缺少|未提供|没提供|没给|无任何).{0,12}(?:样本|采样|数据|日志|记录|监控|观测)",
+        question,
+    ):
+        return ""
+    if re.search(
+        r"默认|定义|语义|含义|介绍|解释|作用|代表什么|是什么|如何设置|怎么配置|原理|"
+        r"分别|有何区别|有什么区别|写了什么|说明.{0,10}(?:行为|机制|用法)|"
+        r"(?:如何|怎么|怎样)(?:启用|开启|使用|安装|关闭|设置|配置)|(?:统计|包含)的?是?哪些|"
+        r"[0-9]+\s*(?:次|条|笔|件|%|个|台|张|页|元|份)",
+        question,
+    ):
+        return ""
+    if not re.search(
+        r"当前|实际|现场|这台|这周|本周|今[早天日晨]|昨天|昨日|昨晚|上周|上月|今晚|明天|现在|生产环境",
+        question,
+    ):
+        return ""
+    if re.search(r"(?:编号|清单|名单)", question) and re.search(r"数量|总数|多少", question):
+        return "无法仅凭现有资料确认具体清单和实际数量"
+    if re.search(
+        r"多少|几[个次条笔份台]|数值|峰值|总量|总数|数量|比率|命中率|占比|分位数", question
+    ):
+        return "无法仅凭现有资料确定所问范围内的实际数值"
+    if re.search(r"哪些|哪一[个笔条]|清单|名单|编号", question):
+        return "无法仅凭现有资料确定该时段涉及的具体对象"
+    return ""

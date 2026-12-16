@@ -42,7 +42,9 @@ SEMANTIC_FORMAT = "support-grounded-v14"
 RELATION_FORMAT = "support-grounded-v15"
 SECTION_FORMAT = "support-grounded-v16"
 INTENT_FORMAT = "support-grounded-v17"
-WITH_SECTIONS = (SECTION_FORMAT, INTENT_FORMAT)
+BOUND_FORMAT = "support-grounded-v18"
+WITH_INTENT = (INTENT_FORMAT, BOUND_FORMAT)
+WITH_SECTIONS = (SECTION_FORMAT, *WITH_INTENT)
 WITH_RELATIONS = (RELATION_FORMAT, *WITH_SECTIONS)
 WITH_DEFINITIONS = (DEFINITION_FORMAT, SEMANTIC_FORMAT, *WITH_RELATIONS)
 WITH_BALANCE = (BALANCED_FORMAT, *WITH_DEFINITIONS)
@@ -319,7 +321,7 @@ _CLOCK = re.compile(
 def _document(
     entry, fragment, statement, *, last=None, delivered=None, grouped=False, headers=None, planned=False,
     complete=False, publish=False, fields=False, claims=False, manual=False, balanced=False, definitions=False,
-    semantic=False, heading_names=(),
+    semantic=False, heading_names=(), binding=None,
 ):
     citation = entry["citation"]
     text = citation.get("quote", "")
@@ -343,9 +345,14 @@ def _document(
     if not span:
         return None
     a, b = span
+    if binding:
+        _, paragraph, duration = binding
+        if not text[a:b].startswith(paragraph):
+            return None
+        b = a + len(paragraph)
     # Named options, identifier spelling, numbers and versions must appear in this very excerpt.
     if claims:
-        if type(fragment) is int and fragment > 1 and (last is None or manual):
+        if not binding and type(fragment) is int and fragment > 1 and (last is None or manual):
             before = passage_span(entry, delivered or {}, fragment - 1, fragment - 1, grouped=grouped)
             if before and (
                 claim_binding.lead_in(statement, text[before[0]:a], text[a:b], manual=manual)
@@ -376,6 +383,8 @@ def _document(
             return None
     missing = _markers(statement) - _markers(text[a:b])
     missing.difference_update(heading_names)
+    if binding and duration:
+        missing.discard(duration)
     if publish and "1" in missing and re.search(
         r"\b(?:value to(?: be)?|set to|reserve|limit of|at most)\s+one\b", text[a:b], re.I
     ) and (re.search(r"(?:取|设为|保留|限为)\s*1(?![.\d])", statement)
@@ -465,13 +474,13 @@ class GroundedAnswer:
             manual=version in WITH_MANUAL, balanced=version in WITH_BALANCE,
             definitions=version in WITH_DEFINITIONS, semantic=version in (SEMANTIC_FORMAT, *WITH_RELATIONS),
             relations=version in WITH_RELATIONS, sections=version in WITH_SECTIONS,
-            intent=version == INTENT_FORMAT, boundaries=boundaries,
+            intent=version in WITH_INTENT, bound=version == BOUND_FORMAT, boundaries=boundaries,
         )
 
     def __init__(self, prompt, catalog, *, sourced=True, scoped=True, observed=True, coverage=True,
                  quality=False, planned=False, conditional=False, complete=False, indexed=False,
                  publish=False, fields=False, claims=False, manual=False, balanced=False, definitions=False,
-                 semantic=False, relations=False, sections=False, intent=False, boundaries=()):
+                 semantic=False, relations=False, sections=False, intent=False, bound=False, boundaries=()):
         packet = json.loads(prompt)
         self.sourced = sourced
         self.scoped = sourced and scoped
@@ -517,6 +526,13 @@ class GroundedAnswer:
         self.relations = self.semantic and relations
         self.sections = self.relations and sections
         self.intent = self.sections and intent
+        self.bound = self.intent and bound
+        self.gap_only = (
+            question_coverage.operational_gap(self.question)
+            if self.bound and not self.response and not packet.get("confirmed_context")
+            and all(e.get("kind") == "document" for e in catalog)
+            else ""
+        )
         self.boundaries = frozenset(boundaries)
         self.hints = packet.get("limits", {}).get("brief", {}) if self.relations else None
         self.manual_count = 0
@@ -567,6 +583,8 @@ class GroundedAnswer:
         # A new named option in the second paragraph could own the value,
         # so do not assign its default to an earlier heading.
         following = entry["citation"]["quote"][slice(*span)]
+        if self.bound and (line := self._render([key, end, statement], bind=True)):
+            return line
         if "默认" in statement or any(c.isdigit() for c in statement):
             settings = {n for n in _TECH.findall(following) if "_" in n or n.startswith("--")}
             if self.fields:
@@ -620,6 +638,8 @@ class GroundedAnswer:
             return True
         title = self.delivered.get(key, {}).get("citation", {}).get("title")
         if self.semantic:
+            if self.bound and not section_context.exclusive_supported(statement, witness["quote"]):
+                return False
             if self.sections and not section_context.preserves_scope(statement, witness["quote"]):
                 return False
             statement = semantic_evidence.normalize_wait(statement, witness["quote"])
@@ -664,7 +684,7 @@ class GroundedAnswer:
         self.witnesses[combined] = [w for line in lines for w in self.witnesses[line]]
         return combined
 
-    def _render(self, item):
+    def _render(self, item, *, bind=False):
         if (
             type(item) is not list
             or not 1 <= len(item) <= 4
@@ -704,7 +724,15 @@ class GroundedAnswer:
                 return None
             headers = []
             heading = None
-            if self.sections and type(fragment) is int and not end:
+            binding = None
+            if bind:
+                binding = section_context.declaration(
+                    key, fragment, statement, self.question, self.entries, self.delivered, self.boundaries
+                )
+                if not binding:
+                    return None
+                heading = binding[0]
+            elif self.sections and type(fragment) is int and not end:
                 source = self.delivered.get(key, {}).get("citation", {}).get("passages", {})
                 body = source.get(f"{key}.{fragment}", "")
                 if fragment == 1:
@@ -733,6 +761,7 @@ class GroundedAnswer:
                 grouped=self.coverage,
                 headers=headers,
                 heading_names=heading.names if heading else (),
+                binding=binding,
                 planned=self.planned, complete=self.complete, publish=self.publish, fields=self.fields,
                 claims=self.claims, manual=self.manual, balanced=self.balanced, definitions=self.definitions,
                 semantic=self.semantic,
@@ -884,6 +913,8 @@ class GroundedAnswer:
         if line == "END":
             self.terminal = True
             return None
+        if self.gap_only and not line.rstrip("。").endswith("[CHECK]"):
+            return None
         if len(self.emitted) >= MAX_RECORDS:
             self._reject()
             return None
@@ -923,9 +954,11 @@ class GroundedAnswer:
                 isinstance(item[0], str) and type(item[1]) is int and isinstance(item[2], str)
             ):
                 key, number, statement = item
+                if self.bound and key in self.delivered and key.startswith("D"):
+                    text = self._render(item, bind=True)
                 label = f"{key}.{number}"
                 quote = self.delivered.get(key, {}).get("citation", {}).get("passages", {}).get(label)
-                if quote and len(statement) <= 220:
+                if not text and quote and len(statement) <= 220:
                     reduced = manual_terms.safe_excerpt(statement, quote)
                     if self.claims and reduced == statement:
                         reduced = claim_binding.narrower(statement, quote)
@@ -1068,6 +1101,10 @@ class GroundedAnswer:
             return text
         if self.definitions and (text := manual_definitions.check(self.question, visible)):
             return text
+        if self.bound and self.has_evidence and not re.search(
+            r"统计|样本|监控|分位|观测|度量|测量|核查|核对|诊断|排查|验证|如何查|怎么查|实测", self.question
+        ) and re.search(r"延迟|时延|latency", self.question, re.I):
+            return None
         return answer_balance.extra_check(self.question, visible, focused=self.sections)
 
     def _remaining_scope(self):
@@ -1106,6 +1143,9 @@ class GroundedAnswer:
                     return
 
     def _missing_samples(self):
+        if self.gap_only:
+            yield from self._remaining_scope()
+            return
         if self.semantic and self.chinese and self.emitted and self.has_evidence:
             visible = "\n".join(line for line in self.emitted if line in self.witnesses)
             added = 0
@@ -1197,6 +1237,10 @@ class GroundedAnswer:
             async for piece in iterator:
                 if not isinstance(piece, str):
                     raise TypeError("回答流格式无效")
+                if self.gap_only and not self.emitted and piece.strip():
+                    conclusion = self.gap_only + "。"
+                    self.emitted.add(conclusion)
+                    yield conclusion
                 while piece:
                     part, sep, piece = piece.partition("\n")
                     if not discard and len(buffer) + len(part) <= MAX_LINE:
