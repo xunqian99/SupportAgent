@@ -43,7 +43,9 @@ RELATION_FORMAT = "support-grounded-v15"
 SECTION_FORMAT = "support-grounded-v16"
 INTENT_FORMAT = "support-grounded-v17"
 BOUND_FORMAT = "support-grounded-v18"
-WITH_INTENT = (INTENT_FORMAT, BOUND_FORMAT)
+CONTEXT_FORMAT = "support-grounded-v19"
+WITH_BINDING = (BOUND_FORMAT, CONTEXT_FORMAT)
+WITH_INTENT = (INTENT_FORMAT, *WITH_BINDING)
 WITH_SECTIONS = (SECTION_FORMAT, *WITH_INTENT)
 WITH_RELATIONS = (RELATION_FORMAT, *WITH_SECTIONS)
 WITH_DEFINITIONS = (DEFINITION_FORMAT, SEMANTIC_FORMAT, *WITH_RELATIONS)
@@ -474,13 +476,15 @@ class GroundedAnswer:
             manual=version in WITH_MANUAL, balanced=version in WITH_BALANCE,
             definitions=version in WITH_DEFINITIONS, semantic=version in (SEMANTIC_FORMAT, *WITH_RELATIONS),
             relations=version in WITH_RELATIONS, sections=version in WITH_SECTIONS,
-            intent=version in WITH_INTENT, bound=version == BOUND_FORMAT, boundaries=boundaries,
+            intent=version in WITH_INTENT, bound=version in WITH_BINDING, boundaries=boundaries,
+            contextual=version == CONTEXT_FORMAT,
         )
 
     def __init__(self, prompt, catalog, *, sourced=True, scoped=True, observed=True, coverage=True,
                  quality=False, planned=False, conditional=False, complete=False, indexed=False,
                  publish=False, fields=False, claims=False, manual=False, balanced=False, definitions=False,
-                 semantic=False, relations=False, sections=False, intent=False, bound=False, boundaries=()):
+                 semantic=False, relations=False, sections=False, intent=False, bound=False,
+                 contextual=False, boundaries=()):
         packet = json.loads(prompt)
         self.sourced = sourced
         self.scoped = sourced and scoped
@@ -530,6 +534,7 @@ class GroundedAnswer:
         self.gap_only = (
             question_coverage.operational_gap(self.question)
             if self.bound and not self.response and not packet.get("confirmed_context")
+            and (not contextual or packet.get("limits", {}).get("needs_observations") is True)
             and all(e.get("kind") == "document" for e in catalog)
             else ""
         )

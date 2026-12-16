@@ -305,3 +305,38 @@ def operational_gap(question):
     if re.search(r"哪些|哪一[个笔条]|清单|名单|编号", question):
         return "无法仅凭现有资料确定该时段涉及的具体对象"
     return ""
+
+
+def needs_observations(state):
+    """A restrictive answer is appropriate only for a standalone measurement request."""
+    question = state["question"]
+    if state.get("confirmed_context") or state.get("provided_evidence") is not None:
+        return False
+    messages = state.get("messages") or []
+    if messages and not (
+        len(messages) == 1
+        and messages[0].get("role") == "user"
+        and messages[0].get("content") == question
+    ):
+        return False
+    if not operational_gap(question):
+        return False
+    # A version or a date is not a reading. Otherwise keep the full answer
+    # path even if a supplied quantity has an unfamiliar unit or none at all.
+    content = re.sub(
+        r"(?i)\bv?\d+(?:\.\d+){2,}\b|\d+\s*(?:年|月|日|号|点)|"
+        r"\d{1,2}:\d{2}(?::\d{2})?|[a-z_][a-z0-9_]*",
+        " ",
+        question,
+    )
+    if re.search(r"\d|[零〇一二两三四五六七八九十百千万亿]{2,}", content):
+        return False
+    # Preserve a second, answerable request regardless of its position.
+    if re.search(
+        r"哪[里儿]|在哪|入口|用法|有什么|是什么|为什么|为何|列出(?:可选|支持)|"
+        r"(?:如何|怎么|怎样)(?:改|开|关|用|启|配|写|传|指定|选择)|"
+        r"(?:具体|哪些|什么|哪个|可选)(?:参数|选项|字段|配置|方法)",
+        question,
+    ):
+        return False
+    return True
