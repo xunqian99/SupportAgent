@@ -14,6 +14,7 @@ from .checkpoints import request_hash
 from .context_budget import MAX_INPUT_TOKENS, RULE_VERSION, BuiltContext, canonical_json
 from .errors import CallLimitExceeded
 from .grounded_answer import (
+    AGGREGATE_FORMAT,
     ANCHOR_FORMAT,
     BOUND_FORMAT,
     CONTEXT_FORMAT,
@@ -202,13 +203,22 @@ STEP_PLAN = """用户问现场统计，但没有提供足够的实测数据。�
 计数按所问实体标识去重计数，事件次数和不同对象数量要区分。比例列分子分母及零分母处理。极值比较并列。累计量用期末减期初，处理重置与回绕。时长按同一对象配对时间相减，连续事件按序核实，限时用滑动窗口。无后续事件时先核实是否观察满期限且记录完整。"""
 
 
+AGGREGATE_PLAN = STEP_PLAN + (
+    "\n只答当前统计量所需步骤。占比先明说分母是哪个完整总体，再说分子取其中哪些对象，"
+    "不能先按分子条件过滤总体。均值写出求和项和除数，涉及金额先统一单位。"
+    "若问同时存在的数量，按对象的实际起止区间和期初存量推算并发随时间的变化，保留峰值时点。"
+    "避免空泛复述所有阶段，数值阈值用中文保留。"
+)
+
+
 def document_system(version, state):
-    if version in (STEP_FORMAT,LOCAL_FORMAT):
+    if version in (STEP_FORMAT, LOCAL_FORMAT, AGGREGATE_FORMAT):
         if question_coverage.needs_observations(
             state, followups=True, expanded=True, precise=True, plan=True, statistics=True,
-            groups=True, outcomes=True, metrics=True, steps=True, totals=version==LOCAL_FORMAT,
+            groups=True, outcomes=True, metrics=True, steps=True, totals=version != STEP_FORMAT,
+            aggregate=version == AGGREGATE_FORMAT,
         ):
-            return STEP_PLAN
+            return AGGREGATE_PLAN if version == AGGREGATE_FORMAT else STEP_PLAN
         return QUOTE_DOCUMENT
     if version == METRIC_FORMAT:
         if question_coverage.needs_observations(
@@ -369,7 +379,7 @@ async def prepare(engine, state, built, dispatch, journal, emit):
     fmt = formatter(EvidenceBrief) if callable(formatter) else None
     system = BRIEF_SYSTEM
     intent = state.get("grounded_format") in WITH_INTENT
-    if state.get("grounded_format") in (QUOTE_FORMAT, METRIC_FORMAT, STEP_FORMAT, LOCAL_FORMAT):
+    if state.get("grounded_format") in (QUOTE_FORMAT, METRIC_FORMAT, STEP_FORMAT, LOCAL_FORMAT, AGGREGATE_FORMAT):
         system = QUOTE_BRIEF
     elif state.get("grounded_format") in (WINDOW_FORMAT, PLAN_FORMAT, FIELD_FORMAT, ANCHOR_FORMAT):
         system = WINDOW_BRIEF

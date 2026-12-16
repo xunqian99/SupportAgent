@@ -289,10 +289,15 @@ def check_method(text, *, steps=False):
     return re.sub(r"(?:并说明|另说明|单独说明|单列说明)(?=[，。]|$)", "并单列", text)
 
 
-def filter_method(text):
+def filter_method(text, *, aggregate=False):
     """Classify predicates in a requested aggregation, leaving any live assertion blocked."""
     if not text.startswith("核对") or not re.search(r"分组|去重|排序|分子|分母|求和|汇总", text):
         return text
+    if aggregate:
+        text = re.sub(
+            r"((?:只取|筛选|选取|保留|仅取|统计|选出)[^，,。；;]{0,12})已完成的(?=[\u4e00-\u9fff])",
+            r"\1完成状态的", text,
+        )
     text = re.sub(r"筛(?:选)?已完成(?=且|的)", "筛选完成状态", text)
     text = re.sub(r"(汇总[^，。]{0,12})已完成的",r"\1完成的",text)
     return re.sub(
@@ -320,10 +325,14 @@ _PERIOD = re.compile(
 
 
 def operational_gap(question, *, contextual=False, expanded=False, precise=False, plan=False,
-                    statistics=False, groups=False, outcomes=False, metrics=False, steps=False, totals=False):
+                    statistics=False, groups=False, outcomes=False, metrics=False, steps=False, totals=False,
+                    aggregate=False):
     """A question about actual measurements with explicitly missing observations."""
     if steps:
         question = _PERIOD.sub("上周", question)
+    if aggregate:
+        question = re.sub(r"是什么时(?:间|刻|候)|什么时刻", "何时", question)
+        question = re.sub(r"本月|上个季度|本季度|上季度|本年度|今年|去年", "上月", question)
     if totals:
         question = re.sub("总量|合计|总和|总额|次数|累计量|汇总值|总金额", "总数", question)
     if metrics:
@@ -406,7 +415,8 @@ def _measurement_only(question, *, followups=False):
 
 
 def needs_observations(state, *, followups=False, expanded=False, precise=False, plan=False,
-                       statistics=False, groups=False, outcomes=False, metrics=False, steps=False, totals=False):
+                       statistics=False, groups=False, outcomes=False, metrics=False, steps=False, totals=False,
+                       aggregate=False):
     """A restrictive answer is appropriate only for a standalone measurement request."""
     question = state["question"]
     if state.get("confirmed_context") or state.get("provided_evidence") is not None:
@@ -447,7 +457,7 @@ def needs_observations(state, *, followups=False, expanded=False, precise=False,
         )
     if not operational_gap(question, contextual=True, expanded=expanded, precise=precise,
                            plan=plan, statistics=statistics, groups=groups, outcomes=outcomes,
-                           metrics=metrics, steps=steps, totals=totals) or not _measurement_only(
+                           metrics=metrics, steps=steps, totals=totals, aggregate=aggregate) or not _measurement_only(
         inquiry, followups=followups
     ):
         return False
@@ -466,6 +476,8 @@ def needs_observations(state, *, followups=False, expanded=False, precise=False,
     if re.search(r"\d|[零〇一二两三四五六七八九十百千万亿]{2,}", content):
         return False
     # Preserve a second, answerable request regardless of its position.
+    if aggregate:
+        question = re.sub(r"是什么时(?:间|刻|候)", "何时", question)
     if re.search(
         r"哪[里儿]|在哪|入口|用法|有什么|是什么|为什么|为何|列出(?:可选|支持)|"
         r"(?:如何|怎么|怎样)(?:改|开|关|用|启|配|写|传|指定|选择)|"

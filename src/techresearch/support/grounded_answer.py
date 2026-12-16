@@ -62,7 +62,9 @@ QUOTE_FORMAT = "support-grounded-v28"
 METRIC_FORMAT = "support-grounded-v29"
 STEP_FORMAT = "support-grounded-v30"
 LOCAL_FORMAT = "support-grounded-v31"
-WITH_STEPS = (STEP_FORMAT, LOCAL_FORMAT)
+AGGREGATE_FORMAT = "support-grounded-v32"
+WITH_LOCAL = (LOCAL_FORMAT, AGGREGATE_FORMAT)
+WITH_STEPS = (STEP_FORMAT, *WITH_LOCAL)
 WITH_METRICS = (METRIC_FORMAT, *WITH_STEPS)
 WITH_QUOTES = (QUOTE_FORMAT, *WITH_METRICS)
 WITH_ANCHORS = (ANCHOR_FORMAT, *WITH_QUOTES)
@@ -524,7 +526,7 @@ class GroundedAnswer:
             reviewed=version in WITH_REVIEW, windows=version in WITH_WINDOWS, plan=version in WITH_PLAN,
             field_rows=version in WITH_FIELDS_REVIEW, anchors=version in WITH_ANCHORS,
             quotes=version in WITH_QUOTES, metrics=version in WITH_METRICS, steps=version in WITH_STEPS,
-            local=version == LOCAL_FORMAT,
+            local=version in WITH_LOCAL, aggregate=version == AGGREGATE_FORMAT,
         )
 
     def __init__(self, prompt, catalog, *, sourced=True, scoped=True, observed=True, coverage=True,
@@ -533,7 +535,7 @@ class GroundedAnswer:
                  semantic=False, relations=False, sections=False, intent=False, bound=False,
                  contextual=False, declarations=False, clauses=False, signatures=False, reviewed=False,
                  windows=False, plan=False, field_rows=False, anchors=False, quotes=False,
-                 metrics=False, steps=False, local=False, boundaries=()):
+                 metrics=False, steps=False, local=False, aggregate=False, boundaries=()):
         packet = json.loads(prompt)
         self.sourced = sourced
         self.scoped = sourced and scoped
@@ -592,12 +594,14 @@ class GroundedAnswer:
         self.metrics = self.verified_quotes and metrics
         self.steps = self.metrics and steps
         self.local = self.steps and local
+        self.aggregate = self.local and aggregate
         self.confirmed_claims = 0
         self.gap_only = (
             question_coverage.operational_gap(self.question, contextual=contextual, expanded=self.reviewed,
                                               precise=self.windows, plan=self.plan, statistics=self.field_rows,
                                               groups=self.anchors, outcomes=self.verified_quotes,
-                                              metrics=self.metrics, steps=self.steps, totals=self.local)
+                                              metrics=self.metrics, steps=self.steps, totals=self.local,
+                                              aggregate=self.aggregate)
             if self.bound and not self.response and not packet.get("confirmed_context")
             and (not contextual or packet.get("limits", {}).get("needs_observations") is True)
             and all(e.get("kind") == "document" for e in catalog)
@@ -959,7 +963,7 @@ class GroundedAnswer:
                 if self.verified_quotes and self.gap_only:
                     checked = question_coverage.check_method(checked, steps=self.steps)
                     if self.local:
-                        checked = question_coverage.filter_method(checked)
+                        checked = question_coverage.filter_method(checked, aggregate=self.aggregate)
             if self.manual:
                 if key == "CHECK":
                     if self.balanced and not answer_balance.check_scope(text):

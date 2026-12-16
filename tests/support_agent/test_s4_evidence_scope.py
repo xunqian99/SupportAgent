@@ -50,7 +50,7 @@ async def test_scope_matches_the_actual_prompt_and_stream(question, kwargs, gap)
 
     agent.provider.stream_text = capture
     result = await agent.run(question, **kwargs)
-    assert systems == [evidence_brief.STEP_PLAN if gap else evidence_brief.QUOTE_DOCUMENT]
+    assert systems == [evidence_brief.AGGREGATE_PLAN if gap else evidence_brief.QUOTE_DOCUMENT]
     assert result.answer == deltas(events)
     assert (CLAIM in result.answer) != gap
     assert bool(result.citations) != gap
