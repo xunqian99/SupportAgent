@@ -1,0 +1,21 @@
+case_id,group,status,point1,point2,conclusion,cited,unsupported,strict,kind,answer_sha256,reason
+H01,seen,completed,1,1,1,1,0,1,通过,159e2a1959b94a528efd5148770b48afb5dfbdc190587c17ebc5210539ebf9ae,默认无软时限，超限异常、单位和清理机会均有依据。
+H02,seen,completed,1,1,1,1,0,1,通过,e475e95fc393825f247f2eb0c3e29ef0c85c24b59ea6007cf69e02c750777f98,分别为最近失败的文件名和时间。
+H03,seen,completed,1,1,1,1,0,1,通过,73ce7ea535b3b55ec00ac7335e58ad66468c160289206e46792f46bad424364f,答出当前连接数，包括空闲和在用。
+H04,gap,partial,1,0,1,,0,0,补证不全,14b558b89049614c9ba06fe0083b24754e8ff65f5981cab7fff4827052ff79b6,保留结论，给出日志和请求去重，但只说取前列，没有明确取最大值及保留并列请求。
+H05,seen,partial,0,1,0,1,0,0,发布删句,ced481b3eec9912c557aa95a1845e5ccb5acd08e6de853ff37a50689d2c6d543,正确给出选项，草稿中默认生成并发送的陈述被删。
+H06,seen,completed,1,1,1,1,0,1,通过,2472857ca61459c1abf9ed06995d38b2696b3690f46b01ded0affc2af672aa47,倍数和并发槽位含义正确，进程、线程拓展有出处。
+H07,seen,completed,1,1,1,1,0,1,通过,6718fc666f5f2604a8a1ea81d567ae1181c0939901d4f9bedd056cf38a6a219c,毫秒和未开启时为零。
+H08,seen,completed,1,1,1,1,0,1,通过,cb0d86596c61c3980bed37448da54719be621b33437f5ebb1e3248f4a033f568,弃用、原方法及兼容原因都有引文。
+H09,gap,partial,1,0,1,,0,0,口径混淆,b82b208578d81bb35d9395e7581399713949001125a0bd446f76063c0a1648d1,识别缺证，但分母改成当日结束实例，且以耗时超过阈值直接代替实际超时结果。
+H10,seen,completed,1,1,1,1,0,1,通过,187911531e6b3fbd1e9d13a17fb4cfaa574201b4410fd0d1dfb4c4a843abb4d0,日期时间转为 UTC，默认切换版本准确。
+H11,seen,completed,1,1,1,1,0,1,通过,265326df38a320fc35f2435dd3415dd53c903ee0dbfa31ebd91e20fa43d3e20a,说明了更新和删除的行数。
+H12,seen,partial,0,0,0,1,0,0,检索缺失,7503b13eb0d272b0f14a532438cf0501d82e99d27d37f441f6fba81068492a31,只说明结果与错误存储，没答出状态与就绪判断的限制，关键定义没有送达。
+H13,seen,completed,1,1,1,1,0,1,通过,0755ce65a858b4f4dbc7d18b4bce2223f4235910d66b847cac45ba243272b4ec,随机主节点和类型正确。
+H14,gap,partial,1,1,1,,0,1,通过,09148cbfad956722d89e617bceb11e1fd32ff67cfe271134ca1786f6d1368fe6,明确缺证，按业务请求核实多个真实成功流水，区分同流水和重试。
+H15,seen,partial,0,0,0,0,0,0,发布删句,21bff79bbe3936f671cd4533dd95026d66850e94f418fe35db5196b151678dcd,有完整字段含义的草稿全被过滤。
+H16,seen,completed,1,1,1,1,0,1,通过,69adb0b44816b51044de085a6a9461e2bd16ec8489f093407001887b1676f9df,两种有效期作用对象和秒数对应正确。
+H17,seen,completed,1,1,1,1,0,1,通过,5cfad96db6f56851c9c5f1fa11577b4a3f4b4321731b6a07e03ed79a60bd8c34,分别为缓冲区被固定与死锁造成的查询取消。
+H18,seen,completed,1,1,1,1,0,1,通过,571a7729f8497556b913bf8012a3ad4c4a10b12c106dbfa34804feb99e028d66,保留确认时点和开关前提，附带默认行为有原文。
+H19,gap,partial,1,0,1,,0,0,发布删句,78c3537d6e688bdf9342d2ec27284dd6d33cf4d80e61b497fd0941ba7de9749d,拒绝给出清单正确，逐表计算期末减期初的草稿被过滤，只剩一般建议。
+H20,seen,completed,1,1,1,1,0,1,通过,fd78da2305f0ed123bba14cf95b317d574b3d09770f94b8bed51d42d48675b80,设置名称和默认开启正确。
