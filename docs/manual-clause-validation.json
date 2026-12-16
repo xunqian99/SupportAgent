@@ -1,0 +1,199 @@
+[
+  {
+    "topic": "音频",
+    "question": "muted input 有什么含义和限制？",
+    "claim": "muted input 表示录音机当前没有在录制音频",
+    "positive": "muted input: The recorder is currently not recording audio.",
+    "negative": "muted input: The recorder is currently recording audio.",
+    "phrase": "没有在录制"
+  },
+  {
+    "topic": "视频",
+    "question": "image ready 有什么含义和限制？",
+    "claim": "image ready 指的是引擎当前没有渲染场景",
+    "positive": "image ready : The engine is not currently rendering a scene.",
+    "negative": "image ready : The engine is rendering a scene. stopped : The engine is not currently rendering a scene.",
+    "phrase": "没有渲染"
+  },
+  {
+    "topic": "文件",
+    "question": "waiting for peer 有什么含义和限制？",
+    "claim": "waiting for peer 意为客户端当前没有在上传文件",
+    "positive": "waiting for peer : The client is not currently uploading files.",
+    "negative": "waiting for peer : The client is not currently downloading files.",
+    "phrase": "没有在上传"
+  },
+  {
+    "topic": "通信",
+    "question": "buffering 有什么含义和限制？",
+    "claim": "buffering 表示播放器当前并未播放声音",
+    "positive": "buffering : The player is not currently playing audio.",
+    "negative": "buffering : The player is playing audio.",
+    "phrase": "未播放"
+  },
+  {
+    "topic": "出库",
+    "question": "gate closed 有什么含义和限制？",
+    "claim": "gate closed 表示出货口当前没有发送包裹",
+    "positive": "gate closed: The dock is not currently sending packages.",
+    "negative": "gate closed: The dock is not currently receiving packages.",
+    "phrase": "没有发送"
+  },
+  {
+    "topic": "分析",
+    "question": "batch idle 有什么含义和限制？",
+    "claim": "batch idle 表示调度器当前未执行作业",
+    "positive": "batch idle: The scheduler is not currently executing jobs.",
+    "negative": "batch idle: The scheduler is currently executing jobs.",
+    "phrase": "未执行"
+  },
+  {
+    "topic": "票务",
+    "question": "VIP 有什么含义和限制？",
+    "claim": "VIP 门票只有在日期为 weekend 时才允许使用",
+    "positive": "VIP tickets are only allowed when the day is weekend.",
+    "negative": "VIP tickets are allowed when the day is weekend.",
+    "phrase": "允许使用"
+  },
+  {
+    "topic": "字体",
+    "question": "OTF 有什么含义和限制？",
+    "claim": "OTF 字体只有在格式为 vector 时才受支持",
+    "positive": "OTF fonts are only supported if the format is vector.",
+    "negative": "OTF fonts are only supported if the format is not vector.",
+    "phrase": "受支持"
+  },
+  {
+    "topic": "缓存",
+    "question": "PNG 有什么含义和限制？",
+    "claim": "PNG 图只有模式是 warm 才会加载",
+    "positive": "PNG images are only loaded when the mode is warm.",
+    "negative": "PNG images are loaded. SVG images are only loaded when the mode is warm.",
+    "phrase": "才会加载"
+  },
+  {
+    "topic": "教务",
+    "question": "Grade 有什么含义和限制？",
+    "claim": "Grade 只有在成绩状态为 final 时才会显示",
+    "positive": "Grade is displayed only when the status is final.",
+    "negative": "Grade is displayed when the status is final.",
+    "phrase": "才会显示"
+  },
+  {
+    "topic": "发票",
+    "question": "Invoice 有什么含义和限制？",
+    "claim": "Invoice 仅在状态为 paid 时才会保存",
+    "positive": "Invoice is only saved if the status is paid.",
+    "negative": "Invoice is not only saved if the status is paid.",
+    "phrase": "才会保存"
+  },
+  {
+    "topic": "归档",
+    "question": "ZIP 有什么含义和限制？",
+    "claim": "ZIP 压缩包只有级别为 full 时才会返回",
+    "positive": "ZIP archives will only be returned if the level is full.",
+    "negative": "ZIP archives will be returned if the level is full.",
+    "phrase": "才会返回"
+  },
+  {
+    "topic": "餐饮",
+    "question": "dish_title 有什么含义和限制？",
+    "claim": "dish_title 为空字符串时会使用店主的姓名",
+    "positive": "The owner's name is used if dish_title is the empty string.",
+    "negative": "The owner's name is used if dish_title is not the empty string.",
+    "phrase": "使用店主"
+  },
+  {
+    "topic": "主机",
+    "question": "panel_heading 有什么含义和限制？",
+    "claim": "panel_heading 设为空字符串（默认值）时，采用主机名",
+    "positive": "Specifies the panel heading. The host name is used if this parameter is set to the empty string (which is the default).",
+    "negative": "Specifies the panel heading. The server name is used if this parameter is set to the empty string (which is the default).",
+    "phrase": "采用主机名",
+    "heading": "panel_heading"
+  },
+  {
+    "topic": "园艺",
+    "question": "garden_title 有什么含义和限制？",
+    "claim": "garden_title 为默认的空字符串时，使用用户名",
+    "positive": "Sets the garden title. The user name is used if this parameter is set to the empty string (which is the default).",
+    "negative": "Sets the garden title. The user name is used if this parameter is set to the empty string (which is not the default).",
+    "phrase": "使用用户名",
+    "heading": "garden_title"
+  },
+  {
+    "topic": "联网",
+    "question": "mesh_label 有什么含义和限制？",
+    "claim": "编译时没有 Mesh 支持时，该参数被忽略",
+    "positive": "Defines the Mesh label. This parameter is ignored if the gateway was built without Mesh support.",
+    "negative": "Defines the Mesh label. This parameter is ignored if the gateway was built with Mesh support.",
+    "phrase": "被忽略",
+    "heading": "mesh_label"
+  },
+  {
+    "topic": "出版",
+    "question": "page_label 有什么含义和限制？",
+    "claim": "未启用 Atlas 支持时，该参数会被忽略",
+    "positive": "Controls the title. This parameter is ignored if Atlas support is not enabled.",
+    "negative": "Controls the title. This parameter is ignored if Atlas support is enabled.",
+    "phrase": "被忽略",
+    "heading": "page_label"
+  },
+  {
+    "topic": "转码",
+    "question": "stream_label 有什么含义和限制？",
+    "claim": "缺少 Nova 支持时，该参数被忽略",
+    "positive": "Specifies the label. This parameter is ignored if the codec was built without Nova support.",
+    "negative": "Specifies the label. This parameter is ignored if the codec was built with Nova support.",
+    "phrase": "被忽略",
+    "heading": "stream_label"
+  },
+  {
+    "topic": "曲线",
+    "question": "Stretch 有什么含义和限制？",
+    "claim": "Stretch 可能造成失真，使用时须小心",
+    "positive": "Stretch may introduce distortion, so be careful.",
+    "negative": "Stretch may introduce distortion. When using Skew, be careful.",
+    "phrase": "失真"
+  },
+  {
+    "topic": "动画",
+    "question": "Blend 有什么含义和限制？",
+    "claim": "Blend 可能造成闪烁，操作时务必谨慎",
+    "positive": "Use caution with Blend, which can cause flicker.",
+    "negative": "Use caution with Blend, which cannot cause flicker.",
+    "phrase": "闪烁"
+  },
+  {
+    "topic": "物料",
+    "question": "Merge 有什么含义和限制？",
+    "claim": "Merge 可能造成重复计数，须谨慎",
+    "positive": "Be careful when using Merge as it may double the count.",
+    "negative": "Be careful when using Merge as it may never double the count.",
+    "phrase": "重复计数"
+  },
+  {
+    "topic": "传感",
+    "question": "PushStatus 有什么含义和限制？",
+    "claim": "PushStatus 使用 UDP 的 tx_status 方法，未开启 push_mode 时不会生效",
+    "positive": "PushStatus uses UDPs tx_status method. It will have no effect unless push_mode is enabled.",
+    "negative": "PushStatus uses UDPs tx_status method. It will have no effect unless push_mode is disabled.",
+    "phrase": "tx_status"
+  },
+  {
+    "topic": "打印",
+    "question": "QueuePage 有什么含义和限制？",
+    "claim": "QueuePage 使用 TCP 的 queue_page 方法，未启用 spool_mode 时不起作用",
+    "positive": "QueuePage uses TCP's queue_page method. This has no effect unless spool_mode is enabled.",
+    "negative": "QueuePage uses TCP's queue_page method. This has no effect unless batch_mode is enabled.",
+    "phrase": "queue_page"
+  },
+  {
+    "topic": "通知",
+    "question": "Notify 有什么含义和限制？",
+    "claim": "Notify 使用 UDP 的 send_note 方法，未启用 live_mode 时无效",
+    "positive": "Notify uses UDPs send_note method. It won't have any effect unless live_mode is enabled.",
+    "negative": "Notify uses UDPs send_note method. It won't have any effect unless live_mode is disabled.",
+    "phrase": "send_note"
+  }
+]

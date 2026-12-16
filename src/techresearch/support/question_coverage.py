@@ -382,8 +382,19 @@ _REPEATED = re.compile(r"重试|重发|重传|重投|重新提交|重新发送|�
 _TIMEOUT = re.compile(r"超时|未(?:获|收到)?确认|没(?:有)?收到确认|未应答|无响应")
 
 
-def measurement_advice(question):
+def measurement_advice(question, *, occupancy=False):
     """Checks for an explicitly unobserved outcome. Never infer a value or an event."""
+    if (
+        occupancy
+        and re.search(r"同时|并发|在用|占用", question)
+        and re.search(r"使用|在用|占用|借出|租用", question)
+        and re.search(r"峰值|最高|最大|最多", question)
+        and not re.search(r"率|比例|占比|耗时|时长|允许|上限|容量|可用|空闲|平均|分位", question)
+    ):
+        return (
+            "核对同一目标和时窗的在用数量时序记录，取采样最大值，采样间隙可能漏掉实际峰值",
+            "核对期初在用数量和完整的占用、释放明细，按对象和时间重建同时在用数量，取窗口内峰值",
+        )
     if _RATE_OR_VALUE.search(question):
         return None
     objects = _OBJECTS.search(question)

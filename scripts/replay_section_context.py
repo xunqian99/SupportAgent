@@ -19,9 +19,12 @@ from scripts.audit_support_generalization import (
     save,
 )
 from scripts.replay_support_answers import canonical_json, digest, packet, render, require
+from techresearch.support import question_coverage
 from techresearch.support.citation_format import checked_quotes, reference_ids
 from techresearch.support.grounded_answer import (
     BOUND_FORMAT,
+    CLAUSE_FORMAT,
+    DECLARATION_FORMAT,
     INTENT_FORMAT,
     MAX_RECORDS,
     RELATION_FORMAT,
@@ -42,8 +45,11 @@ def corpus():
 
 
 def exposed(checksum, *, intent=False):
-    batch = "intent" if intent else "relations"
-    folder = BASE / f"{batch}-blind-20-1216"
+    return archived(checksum, "intent" if intent else "relations")
+
+
+def archived(checksum, batch):
+    folder = BASE / ("proof20-combined-1216" if batch == "proof20" else f"{batch}-blind-20-1216")
     manifest = read(ROOT / f"docs/answer-quality-{batch}.json")
     require(digest((folder / "freeze.json").read_bytes()) == manifest["freeze"], "changed freeze")
     require(digest((folder / "plan.json").read_bytes()) == manifest["plan"], "changed plan")
@@ -104,7 +110,24 @@ async def candidate(prompt, catalog, draft, boundaries, version=SECTION_FORMAT):
     return dict(answer=answer, quotes=quotes)
 
 
-async def run(output, *, intent=False, bound=False):
+def measurement_prompt(prompt, catalog, *, verify_original=False):
+    """Apply the v20+ observation policy to the same packet, without generating a draft."""
+    packet = json.loads(prompt)
+    state = {k: packet.get(k) for k in ("question", "confirmed_context", "provided_evidence")}
+    state["messages"] = packet.get("messages", [])
+    needs = question_coverage.needs_observations(state, followups=True) and all(
+        entry["kind"] == "document" for entry in catalog
+    )
+    if verify_original:
+        require(needs == packet["limits"].get("needs_observations", False), "scope drift")
+    if needs:
+        packet["limits"]["needs_observations"] = True
+    else:
+        packet["limits"].pop("needs_observations", None)
+    return canonical_json(packet)
+
+
+async def run(output, *, intent=False, bound=False, clauses=False):
     sys.addaudithook(reject_connections)
     before = fingerprint()
     checksum, versions = corpus()
@@ -117,7 +140,12 @@ async def run(output, *, intent=False, bound=False):
         baseline=INTENT_FORMAT if bound else SECTION_FORMAT if intent else RELATION_FORMAT,
         candidate=BOUND_FORMAT if bound else INTENT_FORMAT if intent else SECTION_FORMAT,
     )
-    batches = [("intent", exposed(checksum, intent=True))] if bound else []
+    archived_baseline = "intent" if bound else "exposed"
+    batches = [("intent", exposed(checksum, intent=True))] if bound or clauses else []
+    if clauses:
+        archived_baseline = "proof20"
+        summary.update(baseline=DECLARATION_FORMAT, candidate=CLAUSE_FORMAT)
+        batches.extend((name, archived(checksum, name)) for name in ("context19", "proof20"))
     for name, rows in (
         *batches,
         ("exposed", exposed(checksum)),
@@ -132,13 +160,19 @@ async def run(output, *, intent=False, bound=False):
             if not row["answer"]:
                 require(not draft and row["status"] == "partial", "expected original interruption")
                 old = new = dict(answer="", quotes={})
+            elif clauses:
+                prompt = measurement_prompt(
+                    prompt, catalog, verify_original=name == archived_baseline
+                )
+                old = await candidate(prompt, catalog, draft, boundaries, DECLARATION_FORMAT)
+                new = await candidate(prompt, catalog, draft, boundaries, CLAUSE_FORMAT)
             elif bound:
                 old = await candidate(prompt, catalog, draft, boundaries, INTENT_FORMAT)
                 new = await candidate(prompt, catalog, draft, boundaries, BOUND_FORMAT)
             else:
                 old = await render(prompt, catalog, draft, RELATION_FORMAT)
                 new = await candidate(prompt, catalog, draft, boundaries)
-            if name == ("intent" if bound else "exposed"):
+            if name == archived_baseline:
                 require(
                     old
                     == dict(
@@ -168,5 +202,6 @@ if __name__ == "__main__":
     pair = parser.add_mutually_exclusive_group()
     pair.add_argument("--intent", action="store_true", help="Compare v16 with v17")
     pair.add_argument("--bound", action="store_true", help="Compare v17 with v18")
+    pair.add_argument("--clauses", action="store_true", help="Compare v20 with v21 on 224 drafts")
     args = parser.parse_args()
-    asyncio.run(run(args.output, intent=args.intent, bound=args.bound))
+    asyncio.run(run(args.output, intent=args.intent, bound=args.bound, clauses=args.clauses))

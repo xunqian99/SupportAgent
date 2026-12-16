@@ -11,6 +11,7 @@ from . import (
     claim_binding,
     declaration_evidence,
     fact_relations,
+    manual_clauses,
     manual_definitions,
     manual_terms,
     question_coverage,
@@ -46,7 +47,9 @@ INTENT_FORMAT = "support-grounded-v17"
 BOUND_FORMAT = "support-grounded-v18"
 CONTEXT_FORMAT = "support-grounded-v19"
 DECLARATION_FORMAT = "support-grounded-v20"
-WITH_CONTEXT = (CONTEXT_FORMAT, DECLARATION_FORMAT)
+CLAUSE_FORMAT = "support-grounded-v21"
+WITH_DECLARATIONS = (DECLARATION_FORMAT, CLAUSE_FORMAT)
+WITH_CONTEXT = (CONTEXT_FORMAT, *WITH_DECLARATIONS)
 WITH_BINDING = (BOUND_FORMAT, *WITH_CONTEXT)
 WITH_INTENT = (INTENT_FORMAT, *WITH_BINDING)
 WITH_SECTIONS = (SECTION_FORMAT, *WITH_INTENT)
@@ -326,7 +329,7 @@ _CLOCK = re.compile(
 def _document(
     entry, fragment, statement, *, last=None, delivered=None, grouped=False, headers=None, planned=False,
     complete=False, publish=False, fields=False, claims=False, manual=False, balanced=False, definitions=False,
-    semantic=False, heading_names=(), binding=None, declarations=False, local=None,
+    semantic=False, heading_names=(), binding=None, declarations=False, local=None, clauses=False,
 ):
     citation = entry["citation"]
     text = citation.get("quote", "")
@@ -424,8 +427,13 @@ def _document(
         for name in re.findall(r"(?<![A-Za-z0-9_])[A-Z][A-Z0-9_]{4,}(?![A-Za-z0-9_])", statement):
             if name not in text[a:b] and name.lower() in text[a:b]:
                 return None
-        if not set(_COMPONENT.findall(statement.lower())).issubset(
-            _COMPONENT.findall(text.lower())
+        components = set(_COMPONENT.findall(text.lower()))
+        if any(
+            name.lower() not in components
+            and not (clauses and citation.get("position_verified") is True
+                     and (name + "S").lower() not in components
+                     and manual_clauses.possessive_operation(name, statement, text[a:b]))
+            for name in _COMPONENT.findall(statement)
         ):
             return None
         if "唯一" in statement and not re.search(r"\bonly\b|\bunique\b|唯一", text[a:b], re.I):
@@ -487,14 +495,15 @@ class GroundedAnswer:
             definitions=version in WITH_DEFINITIONS, semantic=version in (SEMANTIC_FORMAT, *WITH_RELATIONS),
             relations=version in WITH_RELATIONS, sections=version in WITH_SECTIONS,
             intent=version in WITH_INTENT, bound=version in WITH_BINDING, boundaries=boundaries,
-            contextual=version in WITH_CONTEXT, declarations=version == DECLARATION_FORMAT,
+            contextual=version in WITH_CONTEXT, declarations=version in WITH_DECLARATIONS,
+            clauses=version == CLAUSE_FORMAT,
         )
 
     def __init__(self, prompt, catalog, *, sourced=True, scoped=True, observed=True, coverage=True,
                  quality=False, planned=False, conditional=False, complete=False, indexed=False,
                  publish=False, fields=False, claims=False, manual=False, balanced=False, definitions=False,
                  semantic=False, relations=False, sections=False, intent=False, bound=False,
-                 contextual=False, declarations=False, boundaries=()):
+                 contextual=False, declarations=False, clauses=False, boundaries=()):
         packet = json.loads(prompt)
         self.sourced = sourced
         self.scoped = sourced and scoped
@@ -542,6 +551,7 @@ class GroundedAnswer:
         self.intent = self.sections and intent
         self.bound = self.intent and bound
         self.declarations = self.bound and declarations
+        self.clauses = self.declarations and clauses
         self.gap_only = (
             question_coverage.operational_gap(self.question, contextual=contextual)
             if self.bound and not self.response and not packet.get("confirmed_context")
@@ -551,7 +561,7 @@ class GroundedAnswer:
         )
         self.boundaries = frozenset(boundaries)
         self.measurement = (
-            question_coverage.measurement_advice(self.question)
+            question_coverage.measurement_advice(self.question, occupancy=self.clauses)
             if self.declarations and self.gap_only else None
         )
         self.measurement_source = None
@@ -661,8 +671,18 @@ class GroundedAnswer:
         if self.semantic:
             if self.declarations:
                 statement = declaration_evidence.checked_action(statement, witness["quote"])
-            if self.bound and not section_context.exclusive_supported(statement, witness["quote"]):
-                return False
+            if self.bound:
+                verdict = None
+                if self.clauses:
+                    if not manual_clauses.same_condition(statement, witness["quote"]):
+                        return False
+                    if not manual_clauses.enabled_precondition(statement, witness["quote"]):
+                        return False
+                    verdict = manual_clauses.necessary_condition(statement, witness["quote"])
+                if verdict is None:
+                    verdict = section_context.exclusive_supported(statement, witness["quote"])
+                if not verdict:
+                    return False
             if self.sections and not section_context.preserves_scope(statement, witness["quote"]):
                 return False
             statement = semantic_evidence.normalize_wait(statement, witness["quote"])
@@ -745,7 +765,8 @@ class GroundedAnswer:
             fragment, *end, statement = parts
             if not isinstance(statement, str):
                 return None
-            if self.scoped and not answer_scope.document_in_scope(statement, chinese=self.chinese):
+            in_scope = not self.scoped or answer_scope.document_in_scope(statement, chinese=self.chinese)
+            if not in_scope and (not self.clauses or bind or type(fragment) is not int):
                 return None
             headers = []
             heading = None
@@ -754,11 +775,13 @@ class GroundedAnswer:
             if bind:
                 binding = section_context.declaration(
                     key, fragment, statement, self.question, self.entries, self.delivered, self.boundaries,
-                    options=self.declarations,
+                    options=self.declarations, clauses=self.clauses,
                 )
                 if not binding:
                     return None
                 heading = binding[0]
+                if self.clauses and "该参数" in statement and len(heading.names) == 1:
+                    statement = statement.replace("该参数", next(iter(heading.names)) + " ")
             elif self.sections and type(fragment) is int:
                 source = self.delivered.get(key, {}).get("citation", {}).get("passages", {})
                 body = source.get(f"{key}.{fragment}", "")
@@ -770,6 +793,12 @@ class GroundedAnswer:
                     if not span:
                         return None
                     selected = entry["citation"]["quote"][slice(*span)]
+                    if self.clauses and entry["citation"].get("position_verified") is True:
+                        statement = manual_clauses.wording(self.question, statement, selected)
+                        if not statement:
+                            return None
+                    if not in_scope and not answer_scope.document_in_scope(statement, chinese=self.chinese):
+                        return None
                     local = declaration_evidence.field_default(statement, selected)
                     if local is False and not end and fragment > 1:
                         both = passage_span(
@@ -812,6 +841,7 @@ class GroundedAnswer:
                 heading_names=heading.names if heading else (),
                 binding=binding,
                 declarations=self.declarations,
+                clauses=self.clauses,
                 local=local,
                 planned=self.planned, complete=self.complete, publish=self.publish, fields=self.fields,
                 claims=self.claims, manual=self.manual, balanced=self.balanced, definitions=self.definitions,
@@ -973,6 +1003,7 @@ class GroundedAnswer:
                     re.fullmatch(r"核对[\u4e00-\u9fff、]{3,42}", source)
                     and re.search(r"日志|记录|清单|明细|回执|审计|流水|报表", source)
                     and not re.search(r"判为|判定|认定|视为|分母|占比|比例|计为|如果|等于|即可", source)
+                    and not (self.clauses and re.search(r"在线|注册|总量|容量|空闲|上限", source))
                     and self._render(["CHECK", source])
                 ):
                     self.measurement_source = source

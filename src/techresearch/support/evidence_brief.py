@@ -16,9 +16,9 @@ from .errors import CallLimitExceeded
 from .grounded_answer import (
     BOUND_FORMAT,
     CONTEXT_FORMAT,
-    DECLARATION_FORMAT,
     SECTION_FORMAT,
     WITH_BINDING,
+    WITH_DECLARATIONS,
     WITH_INDEX,
     WITH_INTENT,
     WITH_MANUAL,
@@ -100,7 +100,7 @@ MEASUREMENT_DOCUMENT = """用户要确认现场情况，但缺少实测证据。
 
 
 def document_system(version, state):
-    if version == DECLARATION_FORMAT:
+    if version in WITH_DECLARATIONS:
         if question_coverage.needs_observations(state, followups=True):
             return MEASUREMENT_DOCUMENT
         return DECLARATION_DOCUMENT

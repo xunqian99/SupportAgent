@@ -4,6 +4,7 @@ import ast
 import re
 from dataclasses import dataclass
 
+from . import manual_clauses
 from .passages import MAX_SELECTION, passage_span
 
 _VALUE = re.compile(
@@ -303,7 +304,8 @@ def _duration(statement, body):
     return pair[2], unit
 
 
-def declaration(key, number, statement, question, entries, delivered, boundaries, *, options=False):
+def declaration(key, number, statement, question, entries, delivered, boundaries, *, options=False,
+                clauses=False):
     """Pair a proven heading with just its first paragraph, excluding the next topic."""
     entry = entries[key]
     c = entry["citation"]
@@ -320,7 +322,8 @@ def declaration(key, number, statement, question, entries, delivered, boundaries
     typed = bool(_TYPED.match(body))
     described = (
         options and not typed and re.match(r"^(?:Specifies|Sets|Determines|Controls|Defines) ", body)
-        and not re.search(r"默认|缺省|[0-9]|[=<>]", statement)
+        and not re.search(r"缺省|[0-9]|[=<>]", statement)
+        and (clauses or "默认" not in statement)
     )
     if number == 1:
         title = heading_for(key, entries, delivered, boundaries, attribute=typed, inline=not typed)
@@ -351,7 +354,14 @@ def declaration(key, number, statement, question, entries, delivered, boundaries
             dict(quote=match["heading"], start=offset, end=offset + len(match["heading"])),
             frozenset(names),
         )
-    if not title or not title.matches(question) or not title.matches(statement):
+    if not title or not title.matches(question):
+        return None
+    if clauses and described and ("该参数" in statement or "默认" in statement):
+        if len(title.names) != 1 or not manual_clauses.typed_context(
+            statement, question, body, next(iter(title.names))
+        ):
+            return None
+    elif not title.matches(statement):
         return None
     if title.conflicts(statement, question, body):
         return None
