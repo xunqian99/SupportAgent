@@ -316,10 +316,18 @@ _CHECK_METHOD = re.compile(
 )
 
 
-def _measurement_only(question):
+_FOLLOWUP = re.compile(
+    r"(?:那|还|请|要|该|应该|又|我)?(?:如何|怎么|怎样)(?:来)?(?:确认|判定|查明|核实|查清)(?:呢|吗)?"
+    r"|(?:可以|能|能否)?(?:直接)?(?:给出|告诉我|告知我)(?:结果|答案)?(?:呢|吗)?"
+)
+
+
+def _measurement_only(question, *, followups=False):
     """Every independent request must be about the measurement or how to check it."""
     for clause in re.split(r"[，,。！？!?\n；;]|(?:另外|顺便|以及|(?=(?:还|并|同时)请))", question):
         clause = clause.strip()
+        if followups and _FOLLOWUP.fullmatch(clause):
+            continue
         if _INQUIRY.search(clause) and not (
             _OBSERVABLE.search(clause) or _CHECK_METHOD.search(clause)
         ):
@@ -327,7 +335,7 @@ def _measurement_only(question):
     return True
 
 
-def needs_observations(state):
+def needs_observations(state, *, followups=False):
     """A restrictive answer is appropriate only for a standalone measurement request."""
     question = state["question"]
     if state.get("confirmed_context") or state.get("provided_evidence") is not None:
@@ -339,7 +347,9 @@ def needs_observations(state):
         and messages[0].get("content") == question
     ):
         return False
-    if not operational_gap(question, contextual=True) or not _measurement_only(question):
+    if not operational_gap(question, contextual=True) or not _measurement_only(
+        question, followups=followups
+    ):
         return False
     # A version or a date is not a reading. Otherwise keep the full answer
     # path even if a supplied quantity has an unfamiliar unit or none at all.
@@ -360,3 +370,45 @@ def needs_observations(state):
     ):
         return False
     return True
+
+
+_RATE_OR_VALUE = re.compile(
+    r"比率|频率|比例|占比|[量数]比|百分|率|每[秒分时天日周月]|平均|分位|峰值|最高|总额|金额|耗时|多久"
+)
+_COUNT = re.compile(r"几次|多少次|多少[个条份笔台件单]|次数|数量|条数|总数|个数")
+_OBJECTS = re.compile(r"哪些|清单|名单|编号|多少[个条份笔台件单]|数量|条数|总数|个数")
+_VERSION = re.compile(r"过期|旧版|旧值|旧数据|陈旧|未更新|版本(?:落后|不一致)")
+_REPEATED = re.compile(r"重试|重发|重传|重投|重新提交|重新发送|再次尝试")
+_TIMEOUT = re.compile(r"超时|未(?:获|收到)?确认|没(?:有)?收到确认|未应答|无响应")
+
+
+def measurement_advice(question):
+    """Checks for an explicitly unobserved outcome. Never infer a value or an event."""
+    if _RATE_OR_VALUE.search(question):
+        return None
+    objects = _OBJECTS.search(question)
+    if not objects and not _COUNT.search(question):
+        return None
+    if _VERSION.search(question) and re.search("读|返回|版本|使用|用过期|查询|缓存", question):
+        return (
+            "核对所问时段内每笔请求的对象标识、读取时点和实际返回的版本或内容，保留原始记录",
+            "核对同一对象在读取时点已提交的有效版本和写入记录，逐笔比对返回值，证据齐全后汇总不符项并列明无法核实的请求",
+        )
+    if (
+        objects and (action := _REPEATED.search(question))
+        and re.search("成功|签收|完成|通过|送达|恢复", question[action.end():])
+        and not re.search("未|没|不|失败|拒绝|丢失", question[action.end():])
+    ):
+        return (
+            "核对所问时段内的原始操作记录和成功回执，按同一业务对象标识关联每次尝试的时间和结果",
+            f"核对首次失败、后续{action[0]}和最终成功确认的完整顺序，按对象标识去重计数，单列缺少记录的对象",
+        )
+    if (
+        _TIMEOUT.search(question) and re.search("关闭|中止|断开|断连|失败|取消|终止", question)
+        and not re.search("(?:未|没有|没|不)(?:被|能|会)?(?:关闭|中止|断开|断连|失败|取消|终止)", question)
+    ):
+        return (
+            "核对目标实例在所问时段内的逐笔事件日志、对象标识、结束时间和原因，确认时区与记录覆盖范围",
+            "核对同一对象的发送、应答和超时记录，按结束原因逐笔比对，排除重复日志后统计符合条件的次数，单列原因不明的事件",
+        )
+    return None

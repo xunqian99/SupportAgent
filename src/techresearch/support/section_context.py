@@ -160,7 +160,7 @@ class Heading:
         return bool(word.search(question) and not word.search(body))
 
 
-def heading_for(key, entries, delivered, boundaries, *, inline=False, attribute=False):
+def heading_for(key, entries, delivered, boundaries, *, inline=False, attribute=False, typed_option=False):
     """Only a named option declaration can supply its own missing option name."""
     selected = entries[key]
     current = selected["citation"]
@@ -189,7 +189,8 @@ def heading_for(key, entries, delivered, boundaries, *, inline=False, attribute=
     other, entry = candidates[0]
     c = entry["citation"]
     source = c["quote"]
-    match = _ATTRIBUTE.search(source) if attribute else _HEADING.search(source)
+    pattern = _TYPED_OPTION if typed_option else _ATTRIBUTE if attribute else _HEADING
+    match = pattern.search(source)
     if not match and inline:
         match = _INLINE.search(source)
     if not match or c["start"] + len(source) != c["end"] or c["start"] < 0:
@@ -273,6 +274,10 @@ _ATTRIBUTE = re.compile(
     r"(?:^|(?:\r?\n){2})(?P<heading>(?:[A-Za-z][A-Za-z0-9_]*\.(?:\r?\n){2})?"
     r"(?P<name>[a-z][a-z0-9]*(?:_[a-z0-9]+)+)(?:[ \t]+|(?:\r?\n){2})[¶#])\s*\Z"
 )
+_TYPED_OPTION = re.compile(
+    r"(?:^|(?:\r?\n){2})(?P<heading>(?P<name>[a-z][a-z0-9]*(?:_[a-z0-9]+)+)"
+    r"\s+\(\s*(?:integer|real|string|boolean|enum|float)\s*\)\s+#)\s*\Z"
+)
 _TYPED = re.compile(r"^(?:A|An) (?:number|boolean|integer|string|float)\.")
 _UNITS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400}
 _ZH = {"秒": 1, "分钟": 60, "小时": 3600, "天": 86400}
@@ -298,7 +303,7 @@ def _duration(statement, body):
     return pair[2], unit
 
 
-def declaration(key, number, statement, question, entries, delivered, boundaries):
+def declaration(key, number, statement, question, entries, delivered, boundaries, *, options=False):
     """Pair a proven heading with just its first paragraph, excluding the next topic."""
     entry = entries[key]
     c = entry["citation"]
@@ -313,8 +318,14 @@ def declaration(key, number, statement, question, entries, delivered, boundaries
     if not body.endswith((".", "。")) or _NEWTOPIC.match(body) or len(body) < 12:
         return None
     typed = bool(_TYPED.match(body))
+    described = (
+        options and not typed and re.match(r"^(?:Specifies|Sets|Determines|Controls|Defines) ", body)
+        and not re.search(r"默认|缺省|[0-9]|[=<>]", statement)
+    )
     if number == 1:
         title = heading_for(key, entries, delivered, boundaries, attribute=typed, inline=not typed)
+        if described and not title:
+            title = heading_for(key, entries, delivered, boundaries, typed_option=True)
     else:
         before = passage_span(entry, packet, number - 1, number - 1, grouped=True)
         if not before or before[1] != start:
@@ -325,10 +336,12 @@ def declaration(key, number, statement, question, entries, delivered, boundaries
             if typed
             else _HEADING.search(previous) or _INLINE.search(previous)
         )
+        if described and not match:
+            match = _TYPED_OPTION.search(previous)
         if not match:
             return None
         names = {match["name"]}
-        if not typed:
+        if not typed and match.re != _TYPED_OPTION:
             if not match["alias"].startswith("-") or not match["name"].startswith("--"):
                 return None
             names.add(match["alias"])
@@ -341,6 +354,11 @@ def declaration(key, number, statement, question, entries, delivered, boundaries
     if not title or not title.matches(question) or not title.matches(statement):
         return None
     if title.conflicts(statement, question, body):
+        return None
+    if described and any(
+        re.search(r"password|credential|secret|token|private|api_key", name, re.I)
+        for name in title.names
+    ):
         return None
     duration = None
     if typed:

@@ -38,6 +38,11 @@ def verify(base, *, batch="semantic"):
             ROOT / "docs/answer-quality-bound-holdout.json",
             ("relations-blind-20-1216", "intent-blind-20-1216"),
         ),
+        "proof20": (
+            "proof20-holdout-20-1216",
+            ROOT / "docs/answer-quality-proof20-holdout.json",
+            ("relations-blind-20-1216", "intent-blind-20-1216", "context19-blind-20-1216"),
+        ),
     }[batch]
     package = base / name
     frozen = json.loads(manifest.read_bytes())
@@ -140,7 +145,7 @@ def review(base, *, batch):
     from scripts.support_usage_budget import UNITS
 
     metadata = verify(base, batch=batch)
-    key = "relations" if batch == "semantic" else batch
+    key = {"semantic": "relations", "bound": "context19"}.get(batch, batch)
     folder = base / f"{key}-blind-20-1216"
     package = base / (
         "semantic-holdout-20-1215" if batch == "semantic" else f"{batch}-holdout-20-1216"
@@ -223,6 +228,18 @@ def review(base, *, batch):
         and spent / UNITS == frozen["estimated_yuan"] == report["estimated_yuan"],
         "cost",
     )
+    if batch in ("bound", "proof20"):
+        earlier = review(base, batch="intent" if batch == "bound" else "bound")
+        prior = round(earlier.get("cumulative_yuan", earlier["estimated_yuan"]) * UNITS)
+        require(
+            prior == plan["previous_charge"]
+            and report["previous_yuan"] == prior / UNITS
+            and report["cumulative_budget_yuan"] == plan["cumulative_cap_yuan"] == 12
+            and prior + cap <= 12 * UNITS
+            and report["cumulative_yuan"] == (spent + prior) / UNITS,
+            "cumulative budget",
+        )
+        metadata["cumulative_yuan"] = report["cumulative_yuan"]
     return {
         **metadata,
         "passed": passed,
@@ -235,7 +252,9 @@ def review(base, *, batch):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=Path, default=ROOT / "artifacts/support-agent/S6")
-    parser.add_argument("--batch", choices=["semantic", "intent", "bound"], default="semantic")
+    parser.add_argument(
+        "--batch", choices=["semantic", "intent", "bound", "proof20"], default="semantic"
+    )
     parser.add_argument(
         "--review", action="store_true", help="Also verify sealed answers, labels and cost"
     )

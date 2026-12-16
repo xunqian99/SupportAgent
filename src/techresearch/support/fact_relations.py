@@ -185,7 +185,7 @@ def _evidence(quote):
                 yield from relations(clause, evidence=True, heading=subject)
 
 
-def valid(text, quote):
+def valid(text, quote, *, local_defaults=()):
     if not semantic_evidence.valid(text, quote, parsed=True):
         return False
     claims = list(relations(text))
@@ -199,6 +199,7 @@ def valid(text, quote):
     if not claims:
         return True
     evidence = set(_evidence(quote))
+    evidence.update(local_defaults)
     for claim in claims:
         if claim.relation == "required" and not claim.target:
             # A bare necessity claim can only refer to an unambiguous requirement.
