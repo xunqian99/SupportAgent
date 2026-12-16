@@ -4,6 +4,7 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass
 
+from . import answer_balance, fact_relations
 from .passages import passage_span
 from .semantic_evidence import Fact, Verdict, assignments, facts, sections
 
@@ -44,9 +45,33 @@ def definitions(entries, delivered, subjects):
                 break
 
 
-def missing_facts(question, entries, delivered, visible):
+def _covered(visible, witnesses, available):
+    owners = defaultdict(set)
+    for fact, sources in available.items():
+        for source in sources:
+            owners[source.key].add(fact.subject)
+    for line in visible.splitlines():
+        text = re.sub(r" \[D\d+\]", "", line)
+        for fact in fact_relations.relations(text):
+            yield fact.subject, fact.relation
+        # A later line may describe the same property without repeating its
+        # name. Only associate it with an unambiguous cited definition.
+        subjects = {s for key, _ in witnesses.get(line, ()) for s in owners[key]}
+        if len(subjects) != 1:
+            continue
+        subject = subjects.pop()
+        if re.search("常驻内存|驻留内存|内存用量", text):
+            yield subject, "threshold"
+        if re.search("默认|缺省", text) and re.search("未压缩|不压缩|压缩配置", text):
+            yield subject, "default"
+
+
+def missing_facts(question, entries, delivered, visible, *, witnesses=None):
     defaults = bool(re.search("默认|缺省", question))
     thresholds = bool(re.search("分别|根据|单位|上限|阈值|限制|轮换", question))
+    if witnesses is not None:
+        defaults |= bool(re.search("留空|省略|(?:未|不|没)(?:有)?(?:设|指定|填|配|传|改|动)", question))
+        thresholds |= bool(re.search("比较|区别|差异|替换|封顶|更换|上界", question))
     if not defaults and not thresholds:
         return
     subjects = dict.fromkeys(re.findall(r"[A-Za-z][A-Za-z0-9_]+", question))
@@ -55,7 +80,10 @@ def missing_facts(question, entries, delivered, visible):
         for fact in definition.facts:
             available[fact].append(definition)
     shown = set(assignments(re.sub(r" \[D\d+\]", "", visible)))
+    covered = set(_covered(visible, witnesses, available)) if witnesses is not None else set()
     for fact, sources in available.items():
+        if (fact.subject, fact.relation) in covered:
+            continue
         if fact.check(available) is not Verdict.SUPPORTED:
             continue
         subject = fact.subject
@@ -123,6 +151,18 @@ _COMPARISONS = (
 
 def missing_check(question, visible):
     return next((item.check for item in _COMPARISONS if item.missing(question, visible)), None)
+
+
+def guided_check(question, hints, visible):
+    """A brief can disambiguate a topic, never supply text or assert a fact."""
+    if re.search(r"(?<![A-Za-z0-9_])p\d{1,2}(?:\.\d+)?(?!\d)|百分位", question, re.I):
+        return answer_balance.extra_check("分位", visible)
+    context = "\n".join([*hints.get("checks", []), hints.get("boundary", "")])
+    for comparison in _COMPARISONS:
+        if any(re.search(term, question, re.I) for term in comparison.intent):
+            if comparison.missing(question + "\n" + context, visible):
+                return comparison.check
+    return None
 
 
 def assumes_record(text):

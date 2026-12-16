@@ -1,0 +1,74 @@
+[
+  {
+    "topic": "排版",
+    "claim": "font_pack 兼容 style_caps",
+    "positive": "style_caps is supported by font_pack.",
+    "negative": "style_caps is not supported by font_pack."
+  },
+  {
+    "topic": "排版",
+    "claim": "outline_set 不支持 face_bold",
+    "positive": "outline_set does not support face_bold.",
+    "negative": "outline_set supports face_bold."
+  },
+  {
+    "topic": "排版",
+    "claim": "font_cache 的默认值为 62",
+    "positive": "The default for font_cache is 62. letter_count defaults to 11.",
+    "negative": "The default for font_cache is 11. letter_count defaults to 62."
+  },
+  {
+    "topic": "排版",
+    "claim": "排版需要 glyph_table",
+    "positive": "glyph_table is required for typesetting.",
+    "negative": "glyph_table is optional for typesetting."
+  },
+  {
+    "topic": "音频",
+    "claim": "track_filter 可以支持 codec_raw",
+    "positive": "track_filter supports codec_raw.",
+    "negative": "track_filter does not support codec_raw."
+  },
+  {
+    "topic": "音频",
+    "claim": "mix_window 的缺省值是 45 毫秒",
+    "positive": "The default is 45 milliseconds for mix_window. clip_span defaults to 45 seconds.",
+    "negative": "The default is 45 seconds for mix_window. clip_span defaults to 45 milliseconds."
+  },
+  {
+    "topic": "音频",
+    "claim": "audio_mux 依赖 timing_bus",
+    "positive": "audio_mux requires timing_bus.",
+    "negative": "audio_mux can run without timing_bus."
+  },
+  {
+    "topic": "音频",
+    "claim": "loop_count 默认采用 12",
+    "positive": "loop_count defaults to 12. intro_count defaults to 5.",
+    "negative": "loop_count defaults to 5. intro_count defaults to 12."
+  },
+  {
+    "topic": "地理信息",
+    "claim": "grid_reader 支持 tile_flat",
+    "positive": "The tile_flat option is supported by grid_reader.",
+    "negative": "The tile_flat option is not supported by grid_reader."
+  },
+  {
+    "topic": "地理信息",
+    "claim": "map_layers 的默认值是 21",
+    "positive": "map_layers ¶\n\nDefault: 21.\n\ncoord_count ¶\n\nDefault: 23.",
+    "negative": "map_layers ¶\n\nDefault: 23.\n\ncoord_count ¶\n\nDefault: 21."
+  },
+  {
+    "topic": "地理信息",
+    "claim": "tile_lifetime 默认是 14 天",
+    "positive": "By default, tile_lifetime is 14 days and record_age is 14 hours.",
+    "negative": "By default, tile_lifetime is 14 hours and record_age is 14 days."
+  },
+  {
+    "topic": "地理信息",
+    "claim": "绘制地图离不开 line_table",
+    "positive": "line_table is necessary for drawing maps.",
+    "negative": "line_table is not necessary for drawing maps."
+  }
+]

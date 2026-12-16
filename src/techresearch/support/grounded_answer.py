@@ -9,6 +9,7 @@ from . import (
     answer_scope,
     archive_readings,
     claim_binding,
+    fact_relations,
     manual_definitions,
     manual_terms,
     question_coverage,
@@ -37,7 +38,8 @@ MANUAL_FORMAT = "support-grounded-v11"
 BALANCED_FORMAT = "support-grounded-v12"
 DEFINITION_FORMAT = "support-grounded-v13"
 SEMANTIC_FORMAT = "support-grounded-v14"
-WITH_DEFINITIONS = (DEFINITION_FORMAT, SEMANTIC_FORMAT)
+RELATION_FORMAT = "support-grounded-v15"
+WITH_DEFINITIONS = (DEFINITION_FORMAT, SEMANTIC_FORMAT, RELATION_FORMAT)
 WITH_BALANCE = (BALANCED_FORMAT, *WITH_DEFINITIONS)
 WITH_MANUAL = (MANUAL_FORMAT, *WITH_BALANCE)
 WITH_CLAIMS = (CLAIM_FORMAT, *WITH_MANUAL)
@@ -455,13 +457,14 @@ class GroundedAnswer:
             indexed=version in WITH_INDEX, publish=version in WITH_PUBLICATION,
             fields=version in WITH_FIELDS, claims=version in WITH_CLAIMS,
             manual=version in WITH_MANUAL, balanced=version in WITH_BALANCE,
-            definitions=version in WITH_DEFINITIONS, semantic=version == SEMANTIC_FORMAT,
+            definitions=version in WITH_DEFINITIONS, semantic=version in (SEMANTIC_FORMAT, RELATION_FORMAT),
+            relations=version == RELATION_FORMAT,
         )
 
     def __init__(self, prompt, catalog, *, sourced=True, scoped=True, observed=True, coverage=True,
                  quality=False, planned=False, conditional=False, complete=False, indexed=False,
                  publish=False, fields=False, claims=False, manual=False, balanced=False, definitions=False,
-                 semantic=False):
+                 semantic=False, relations=False):
         packet = json.loads(prompt)
         self.sourced = sourced
         self.scoped = sourced and scoped
@@ -504,6 +507,8 @@ class GroundedAnswer:
         self.response = self.samples.response
         self.diagnostic = self.quality and bool(self.runtime or packet.get("provided_evidence"))
         self.semantic = self.definitions and semantic and not self.diagnostic
+        self.relations = self.semantic and relations
+        self.hints = packet.get("limits", {}).get("brief", {}) if self.relations else None
         self.manual_count = 0
         self.private = set(private_values(packet)) if sourced else set()
         self.known = _markers(packet["question"])
@@ -606,7 +611,12 @@ class GroundedAnswer:
         title = self.delivered.get(key, {}).get("citation", {}).get("title")
         if self.semantic:
             statement = semantic_evidence.normalize_wait(statement, witness["quote"])
-            if not statement or not semantic_evidence.valid(statement, witness["quote"]):
+            if not statement:
+                return False
+            if self.relations:
+                if not fact_relations.valid(statement, witness["quote"]):
+                    return False
+            elif not semantic_evidence.valid(statement, witness["quote"]):
                 return False
         if self.definitions and not manual_definitions.scoped(self.question, statement, witness["quote"]):
             return False
@@ -1013,6 +1023,8 @@ class GroundedAnswer:
                 yield "\n\n" + text
 
     def _extra_check(self, visible):
+        if self.relations and (text := question_coverage.guided_check(self.question, self.hints, visible)):
+            return text
         if self.semantic and (text := question_coverage.missing_check(self.question, visible)):
             return text
         if self.definitions and (text := manual_definitions.check(self.question, visible)):
@@ -1058,7 +1070,10 @@ class GroundedAnswer:
         if self.semantic and self.chinese and self.emitted and self.has_evidence:
             visible = "\n".join(line for line in self.emitted if line in self.witnesses)
             added = 0
-            for item in question_coverage.missing_facts(self.question, self.entries, self.delivered, visible):
+            for item in question_coverage.missing_facts(
+                self.question, self.entries, self.delivered, visible,
+                witnesses=self.witnesses if self.relations else None,
+            ):
                 if len(self.emitted) >= MAX_RECORDS or added == 2:
                     break
                 if (text := self._render(item)) and text not in self.emitted:

@@ -175,7 +175,7 @@ def _valid_defaults(text, quote):
     return True
 
 
-def _required(text, quote):
+def required(text, quote):
     """An assertion of necessity needs affirmative modality on the same subject."""
     if not re.search(r"是.{0,24}(?:前提|必要条件)|不可或缺|必须|强制要求", text):
         return True
@@ -275,7 +275,7 @@ def normalize_wait(text, quote):
     return None
 
 
-def valid(text, quote):
+def valid(text, quote, *, parsed=False):
     if quote.lstrip().startswith("$") and re.search("列出|返回|显示|获取|查看", text):
         description = re.sub(r"(?m)^\s*\$[^\n]*", "", quote)
         if not re.search(
@@ -283,9 +283,9 @@ def valid(text, quote):
         ):
             return False
     return (
-        _valid_relations(text, quote)
+        (parsed or _valid_relations(text, quote))
         and _valid_defaults(text, quote)
-        and _required(text, quote)
+        and (parsed or required(text, quote))
         and _valid_fallback(text, quote)
     )
 
