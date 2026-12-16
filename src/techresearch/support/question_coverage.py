@@ -274,7 +274,7 @@ def assumes_record(text):
     )
 
 
-def operational_gap(question, *, contextual=False, expanded=False, precise=False):
+def operational_gap(question, *, contextual=False, expanded=False, precise=False, plan=False):
     """A question about actual measurements with explicitly missing observations."""
     if precise:
         question = re.sub(r"(?:只|仅)(?:拿到|收到|提供了?|看过|给了?|能看到|参考|依据)", "只有", question)
@@ -297,6 +297,11 @@ def operational_gap(question, *, contextual=False, expanded=False, precise=False
         r"当前|实际|现场|这台|这周|本周|今[早天日晨]|昨天|昨日|昨晚|上周|上月|今晚|明天|现在|生产环境",
         re.sub(r"过去(?:一|两|几)?(?:周|月|天)", "上周", question) if expanded else question,
     ):
+        return ""
+    if plan:
+        if re.search(r"哪些|哪[台个批种几家]|清单|名单|编号|排名|列出|谁|几[笔次个]|多少|"
+                     r"总数|数量|率|占比|比例|平均|峰值|实际|现场|最长|最短|分位|耗时",question):
+            return "仅凭现有资料无法确定所问时段的实际结果，还缺少对应的原始记录"
         return ""
     if precise and re.search(r"率|比例|均值|平均|总耗时|耗时分布|时长分布", question):
         return "无法仅凭现有资料确定所问时段的实际统计值"
@@ -341,7 +346,7 @@ def _measurement_only(question, *, followups=False):
     return True
 
 
-def needs_observations(state, *, followups=False, expanded=False, precise=False):
+def needs_observations(state, *, followups=False, expanded=False, precise=False, plan=False):
     """A restrictive answer is appropriate only for a standalone measurement request."""
     question = state["question"]
     if state.get("confirmed_context") or state.get("provided_evidence") is not None:
@@ -358,7 +363,10 @@ def needs_observations(state, *, followups=False, expanded=False, precise=False)
         inquiry = re.sub(r"列出", "哪些", question)
     if precise:
         inquiry = re.sub(r"排查|核验|复核|查证|调查|确认|取证", "验证", inquiry)
-    if not operational_gap(question, contextual=True, expanded=expanded, precise=precise) or not _measurement_only(
+    if plan:
+        inquiry = re.sub(r"(?<=[，,。！？!?；;])(?:应该|应|要|具体|又|该)?(?:怎么|如何|怎样)(?:算|计算|统计|筛选|比较)(?:呢)?(?=$|[，,。！？!?；;])", "验证", inquiry)
+        inquiry = re.sub(r"需要.{0,5}(?:信息|明细|数据)|哪几个|哪几台|哪家|哪台|哪种", "哪些", inquiry)
+    if not operational_gap(question, contextual=True, expanded=expanded, precise=precise, plan=plan) or not _measurement_only(
         inquiry, followups=followups
     ):
         return False
@@ -393,6 +401,15 @@ _OBJECTS = re.compile(r"哪些|清单|名单|编号|多少[个条份笔台件单
 _VERSION = re.compile(r"过期|旧版|旧值|旧数据|陈旧|未更新|版本(?:落后|不一致)")
 _REPEATED = re.compile(r"重试|重发|重传|重投|重新提交|重新发送|再次尝试")
 _TIMEOUT = re.compile(r"超时|未(?:获|收到)?确认|没(?:有)?收到确认|未应答|无响应")
+
+
+def needs_count_guard(question):
+    """Keep explicit safeguards where the requested count is easy to confuse with attempts."""
+    return (
+        (_VERSION.search(question) or _TIMEOUT.search(question) or _REPEATED.search(question))
+        and (_COUNT.search(question) or re.search(r"清单|名单|编号", question))
+        and not _RATE_OR_VALUE.search(question)
+    )
 
 
 def measurement_advice(question, *, occupancy=False, attempts=False, expanded=False, precise=False):

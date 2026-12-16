@@ -158,6 +158,7 @@ class SupportGraphState(TypedDict, total=False):
     retrieval_scheme: str
     query_plan: dict | None
     source_titles: list[str]
+    observation_plan: bool
     source_queries: list[str]
     search_strategy: str
     partial_guidance: bool
@@ -234,12 +235,12 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                 or not callable(getattr(engine.retrieval, "neighbors", None))):
             return None
         budget = document_retrieval_budget(state["observations"])
-        question = state["question"] if state["grounded_format"] == grounded_answer.WINDOW_FORMAT else ""
+        question = state["question"] if state["grounded_format"] in grounded_answer.WITH_WINDOWS else ""
         return answer_quality.neighbors(state["observations"], budget["remaining_document_slots"], question=question)
 
     def retained_hits(state, hits):
         kept = hits[:MAX_RETRIEVAL_DOCUMENTS]
-        if (state.get("grounded_format") == grounded_answer.WINDOW_FORMAT
+        if (state.get("grounded_format") in grounded_answer.WITH_WINDOWS
                 and state.get("manual_terms") and not engine.allowed_tools and state.get("grounded_answers")):
             return [answer_quality.focus_hit(hit, state["question"]) for hit in kept]
         return kept
@@ -381,15 +382,21 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         effective = resolve_scheme(scheme, state["question"], hint, has_tools=bool(engine.allowed_tools))
         policy, coverage_identity = coverage_policy(state)
         answer_format = grounded_answer.COVERAGE_FORMAT
+        observation_plan = False
         titles = []
         if getattr(config, "support_quality_mode", False) is True:
             answer_format = grounded_answer.QUALITY_FORMAT
             if callable(getattr(engine.retrieval, "titles", None)):
-                answer_format = grounded_answer.WINDOW_FORMAT
+                answer_format = grounded_answer.PLAN_FORMAT
+                observation_plan = (
+                    planning and getattr(engine, "grounded_answers", False)
+                    and not engine.allowed_tools and policy is None and source_queries.standalone(state)
+                    and evidence_brief.document_system(answer_format,state) == evidence_brief.OBSERVATION_PLAN
+                )
                 if (not cancelled() and planning and getattr(engine, "grounded_answers", False)
                         and effective == "hybrid_rerank" and not engine.allowed_tools
                         and policy is None and hint is None and tools >= 4 and steps >= 5
-                        and source_queries.standalone(state)):
+                        and not observation_plan and source_queries.standalone(state)):
                     titles = source_queries.public_titles(await engine.retrieval.titles(engine.owner_id))
         status_action = None
         if (getattr(engine, "status_shortcut", False) and policy is None and engine.allowed_tools
@@ -411,6 +418,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             # toggle changes, and old checkpoints use their original unplanned path.
             "query_plan": hint,
             "source_titles": titles, "source_queries": [],
+            "observation_plan": observation_plan,
             "manual_terms": planning and not engine.allowed_tools and policy is None,
             "status_action": status_action,
             "repeat_guard": getattr(engine, "repeat_guard", False) and policy is None,
@@ -427,6 +435,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
     def next_decision(state):
         if cancelled() or state.get("stop_reason"):
             return "finalize"
+        if state.get("observation_plan"):
+            return "compose_stream"
         if state.get("status_action") and state["observations"]:
             return "compose_stream"
         if (state.get("action") or {}).get("kind") == "finish":
@@ -1005,7 +1015,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                                                     compose=True) if policy is not None else None,
         )
         if (grounded and answer_format in grounded_answer.WITH_CONTEXT
-                and compose_system in (evidence_brief.GAP_DOCUMENT, evidence_brief.MEASUREMENT_DOCUMENT)):
+                and compose_system in (evidence_brief.GAP_DOCUMENT, evidence_brief.MEASUREMENT_DOCUMENT,
+                                       evidence_brief.OBSERVATION_PLAN)):
             # Bind the pre-trimming decision to the compose request, not the model's brief.
             inputs["limits"]["needs_observations"] = True
         boundaries = set()
@@ -1140,7 +1151,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if not cancelled() and not state.get("stop_reason"):
             if action.get("kind") == "clarify":
                 result.update(status="awaiting_input", question=action["question"])
-            elif (action.get("kind") == "finish" or state.get("coverage_abort")
+            elif (action.get("kind") == "finish" or state.get("coverage_abort") or state.get("observation_plan")
                   or state.get("status_action") or state.get("sampling_stopped")):
                 composed = state["composed"]
                 result.update(status="partial" if gaps or composed["status"] == "partial" else "completed",
@@ -1167,7 +1178,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
     ):
         graph.add_node(name, node)
     graph.add_edge(START, "load_context")
-    graph.add_conditional_edges("load_context", next_decision, ["decide", "finalize"])
+    graph.add_conditional_edges("load_context", next_decision, ["decide", "compose_stream", "finalize"])
     graph.add_edge("decide", "validate_action")
     graph.add_conditional_edges("validate_action", after_validation, ["decide", "execute", "compose_stream", "finalize"])
     graph.add_edge("execute", "persist_observation")

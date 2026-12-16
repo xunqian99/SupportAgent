@@ -53,7 +53,9 @@ CLAUSE_FORMAT = "support-grounded-v21"
 SIGNATURE_FORMAT = "support-grounded-v22"
 REVIEWED_FORMAT = "support-grounded-v23"
 WINDOW_FORMAT = "support-grounded-v24"
-WITH_REVIEW = (REVIEWED_FORMAT, WINDOW_FORMAT)
+PLAN_FORMAT = "support-grounded-v25"
+WITH_WINDOWS = (WINDOW_FORMAT, PLAN_FORMAT)
+WITH_REVIEW = (REVIEWED_FORMAT, *WITH_WINDOWS)
 WITH_SIGNATURES = (SIGNATURE_FORMAT, *WITH_REVIEW)
 WITH_CLAUSES = (CLAUSE_FORMAT, *WITH_SIGNATURES)
 WITH_DECLARATIONS = (DECLARATION_FORMAT, *WITH_CLAUSES)
@@ -505,7 +507,7 @@ class GroundedAnswer:
             intent=version in WITH_INTENT, bound=version in WITH_BINDING, boundaries=boundaries,
             contextual=version in WITH_CONTEXT, declarations=version in WITH_DECLARATIONS,
             clauses=version in WITH_CLAUSES, signatures=version in WITH_SIGNATURES,
-            reviewed=version in WITH_REVIEW, windows=version == WINDOW_FORMAT,
+            reviewed=version in WITH_REVIEW, windows=version in WITH_WINDOWS, plan=version == PLAN_FORMAT,
         )
 
     def __init__(self, prompt, catalog, *, sourced=True, scoped=True, observed=True, coverage=True,
@@ -513,7 +515,7 @@ class GroundedAnswer:
                  publish=False, fields=False, claims=False, manual=False, balanced=False, definitions=False,
                  semantic=False, relations=False, sections=False, intent=False, bound=False,
                  contextual=False, declarations=False, clauses=False, signatures=False, reviewed=False,
-                 windows=False, boundaries=()):
+                 windows=False, plan=False, boundaries=()):
         packet = json.loads(prompt)
         self.sourced = sourced
         self.scoped = sourced and scoped
@@ -565,10 +567,11 @@ class GroundedAnswer:
         self.signatures = self.clauses and signatures
         self.reviewed = self.signatures and reviewed
         self.windows = self.reviewed and windows
+        self.plan = self.windows and plan
         self.confirmed_claims = 0
         self.gap_only = (
             question_coverage.operational_gap(self.question, contextual=contextual, expanded=self.reviewed,
-                                              precise=self.windows)
+                                              precise=self.windows, plan=self.plan)
             if self.bound and not self.response and not packet.get("confirmed_context")
             and (not contextual or packet.get("limits", {}).get("needs_observations") is True)
             and all(e.get("kind") == "document" for e in catalog)
@@ -582,6 +585,8 @@ class GroundedAnswer:
             )
             if self.declarations and self.gap_only else None
         )
+        if self.plan and self.measurement and not question_coverage.needs_count_guard(self.question):
+            self.measurement = None
         self.measurement_source = None
         self.hints = packet.get("limits", {}).get("brief", {}) if self.relations else None
         self.manual_count = 0
@@ -1036,9 +1041,13 @@ class GroundedAnswer:
 
     def _window(self, item):
         if isinstance(item, tuple):
-            witnesses = document_windows.definition(item, self.entries, self.delivered, self.boundaries)
+            witnesses = document_windows.definition(
+                item, self.entries, self.delivered, self.boundaries, typed=self.plan
+            )
+            if not witnesses and self.plan:
+                witnesses = document_windows.exception_clause(item, self.entries, self.delivered)
             if not witnesses:
-                return None
+                return witnesses
             source = "\n\n".join(s["quote"] for _, s in witnesses)
             item = item[0]
         elif (isinstance(item, list) and len(item) == 3 and isinstance(item[0], str)
@@ -1334,6 +1343,13 @@ class GroundedAnswer:
                     yield "\n\n" + text
             return
         if self.gap_only:
+            if self.plan:
+                if not self.checks:
+                    yield from self._remaining_scope()
+                if not self.checks:
+                    self._reject()
+                    yield "\n\n建议核对所问时间窗的原始记录，按相同对象标识对齐事件与实际结果，补齐缺失记录后再判断。"
+                return
             yield from self._remaining_scope()
             return
         if self.semantic and self.chinese and self.emitted and self.has_evidence:

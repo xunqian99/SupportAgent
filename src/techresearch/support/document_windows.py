@@ -11,6 +11,10 @@ _HEADING = re.compile(
 _NEW = re.compile(r"^\s*(?:[-#>\x60$]|[^\n]{1,90}\s[¶#]|[\w.-]+\s*:)")
 _TABLE = re.compile(r"(?m)^[^\n|]+\|[^\n]*\n[ |:-]*---[ |:-]*\n")
 _TERM = re.compile(r"(?<![\w-])(?:--)?[a-zA-Z][a-zA-Z0-9_.-]*", re.ASCII)
+_TYPED = re.compile(
+    r"(?:^|\n\n)(?P<term>[a-zA-Z][a-zA-Z0-9_]{1,70}\s+\(\s*"
+    r"(?:boolean|string|integer|real|enum|float)\s*\)\s*#)\s*\Z"
+)
 
 
 def _verified(entry, sent, n):
@@ -36,7 +40,32 @@ def _quote(c, start, stop):
     return dict(start=c["start"] + start, end=c["start"] + stop, quote=c["quote"][start:stop])
 
 
-def definition(pair, entries, sent, breaks):
+def exception_clause(pair, entries, sent):
+    """Use an explicit exception qualified by the immediately preceding default."""
+    (key, n, statement), (other, m, _) = pair
+    if key != other or m != n + 1:
+        return None
+    entry = entries.get(key)
+    first, second = (_verified(entry, sent.get(key), i) for i in (n, m))
+    if not first or not second:
+        return None
+    c = entry["citation"]
+    heading, body = (c["quote"][slice(*p)] for p in (first, second))
+    if not re.search(r"Default\s*:", heading, re.I) or not re.fullmatch(
+        r"\s*This (?:value|setting|option) (?:is used|applies) (?:for|to) [\w -]+ "
+        r"(?:that|which) (?:doesn['’]t|don't|do not|does not) have (?:a |an )?custom [\w -]+\.?\s*",
+        " ".join(body.split()),
+        re.I,
+    ):
+        return None
+    if not re.search(r"(?:没有|不含|未设(?:置)?|无)(?:[使用设置了过]{0,3})?自定义", statement):
+        return False
+    if len(re.findall(r"\s¶", heading)) > 1 or re.search(r"也(?:适用|生效|受)|均|一律", statement):
+        return False
+    return [(key, _quote(c, *p)) for p in (first, second)]
+
+
+def definition(pair, entries, sent, breaks, *, typed=False):
     """Only attach an orphan declaration to the very first definition of the next chunk."""
     (first, n, statement), (second, m, _) = pair
     if first == second or m != 1:
@@ -57,6 +86,8 @@ def definition(pair, entries, sent, breaks):
     ):
         return None
     match = _HEADING.search(left["quote"][slice(*lspan)])
+    if typed and not match:
+        match = _TYPED.search(left["quote"][slice(*lspan)])
     if not match:
         return None
     term = match["term"]
