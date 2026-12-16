@@ -25,7 +25,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
-TRIALS = ["pilot21", "signature22", "review23", "window24"]
+TRIALS = ["pilot21", "signature22", "review23", "window24", "plan25"]
 
 
 def verify(base, *, batch="semantic"):

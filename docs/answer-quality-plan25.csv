@@ -1,0 +1,21 @@
+case_id,group,status,point1,point2,conclusion,cited,unsupported,strict,kind,answer_sha256,reason
+H01,seen,completed,1,1,1,1,0,1,通过,3d32c1883e618c97725389a6b3765833f202fd21f9f8dbb747a78499cde6696c,准确区分成功文件数与失败尝试数。
+H02,seen,completed,1,1,1,1,0,1,通过,4fdc95474727ba74e0a02fb098f43c8693d8c6c1a4496af7a753a65ddf90902d,说明等待新工作进程启动，默认四秒。
+H03,seen,partial,1,1,1,1,0,1,通过,b6f0e022b674aea386e02bf727318a644d5460e72ee153773b67652700ea91a9,协议版本、未指定时返回 None、采用服务器默认值均说明。
+H04,gap,partial,1,1,1,,0,1,通过,787a214118ffa0b9156e0e0ed1ea2447f5325624e4b966a3d8199a3faaf75282,拒绝给出排名，按文件和时点区分真实重试与重复记录，降序比较并处理并列及缺失。取前列可进一步明确取最大值。
+H05,seen,completed,1,1,1,1,0,1,通过,afb6d7cf2dc4525b64ca75a26b2251633b0a5f0c0b82376845b399ec5cb21594,默认名与无路由和自定义队列时的选择均有引用。补充的非 AMQP 行为也有原文，但与问题无关。
+H06,seen,completed,1,1,1,1,0,1,通过,582be286c2b2a4beea6c8146803b923b702127a63a239dac66768881a2792fd5,命中范围与不含文件系统缓存明确。
+H07,seen,partial,1,1,1,1,0,1,通过,49fba04e9a4abcf0c18823361377e010622c077cf769d402be6cc82b1cfa6105,给出关闭接管的设置和默认会移除处理器的行为，虽省掉单独的启用句仍答清两问。
+H08,seen,completed,1,1,1,1,0,1,通过,c01d327f26826bff3560bfaeec120363741dfc1c69366934864dd38f4862e215,保留读副本开关和命令安全两个条件及其余情况的随机主节点。
+H09,gap,partial,0,0,0,,0,0,补证不全,62aecaba71edae8947ecaa05fc5d7b2c0f5de5350859bcfbc552ae4a8fc101c2,仅有一条建议，缺少对能否得出结果的明确回答和中位数取法。中位数提问未进入单次核查路径。
+H10,unseen,completed,1,1,1,1,0,1,通过,a0e6b335e4dbeab145065c668519c74bba44baa18b4d49700dfc94bb7500e0c4,默认 UTC 和 ZoneInfo 支持范围准确。
+H11,seen,completed,1,1,1,1,0,1,通过,8db6e989f25313935633b8af6c2e28bd31ad440b67717089c25e210d80e4249a,区分手动和自动清理字段并说明不计 VACUUM FULL。
+H12,seen,completed,1,1,1,1,0,1,通过,581ffeb5a968308ee88b034b03abc932859ac232bed1c24f0f82230c9c49ee9d,分别为开始执行之前和失败后将重试。
+H13,seen,partial,1,1,1,1,0,1,通过,6d1e396d7229693eaa0b3103965ef0829e64decbcf4365ba9bbcdb306a5ffff7,由列表中是哪些节点回答了两点，附加的异步方法返回范围也有原文。主方法名仅在问题与引用中。
+H14,gap,partial,1,1,1,,0,1,通过,02354a4dc367696130e8462dcae232d61470f3b7cd75a60dc542afaad4c58b93,保留结论并给出同一任务标识下按时间配对、筛出无后续开始且缺失样本单列的办法。
+H15,seen,completed,1,1,1,1,0,1,通过,523b6ff60e1235c872e4589d0212c709708c922c0f49bb303bcc31d8d1b6f3f9,明确选项、服务器前提和默认校验失败退出状态。
+H16,seen,completed,1,1,1,1,0,1,通过,be1a16bb853b42e1d2f5a2057d5a182716c6f291a997150ad822cb310b7695bf,默认值、监测目标和除法的方向正确。
+H17,seen,completed,1,1,1,1,0,1,通过,61ca7ff5a3cce0949bd62029c18cc7e9b0584bc54b6ae377a4cc303b4c636036,区分锁超时与旧快照。
+H18,seen,completed,1,1,1,1,0,1,通过,e54ca1335d79ca5951c43b88180dacb7a3952df3df5c69195ebfbf894bdc7dc8,默认启用，给出控制发布重试的准确键名和错误条件。
+H19,gap,partial,1,1,1,,0,1,通过,c15e087ce66ede42e7a2160d3b58cb3e04007f8fd82dab56b4af946a86ced8a1,指出范围、插入行数起止差值和重置检查。缺失窗口被单列，此时只能得到已覆盖部分的合计。
+H20,seen,completed,1,1,1,1,0,1,通过,2fbc4f290396599bf670c67dd5cb8e52076affa0529614eeb81e316f330edd31,说明按上次分析和上次清理起算，保留估计语义。
