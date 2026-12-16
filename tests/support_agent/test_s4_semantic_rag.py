@@ -34,6 +34,8 @@ class Provider(LocalQueryProvider):
 
     async def generate(self, system, prompt, schema):
         self.plans.append((system, json.loads(prompt), schema.__name__))
+        if "evidence_requirements" in schema.model_fields:
+            return schema.model_validate({"evidence_requirements": [], "missing_evidence": [], **self.plan})
         return schema.model_validate(self.plan)
 
     async def stream_text(self, system, prompt):

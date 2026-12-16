@@ -198,7 +198,8 @@ def test_worker_reuses_vector_but_reranks_and_verifies_each_time(
         asyncio.run(online.index_version(owner, job.version_id, Provider()))
 
     semantic = pipeline == "semantic"
-    actions = [{"intent": "document", "strategy": "direct", "queries": []}] if semantic else [
+    actions = [{"intent": "document", "strategy": "direct", "queries": [],
+                "evidence_requirements": [], "missing_evidence": []}] if semantic else [
         {"kind": "retrieve", "query": QUERY, "document_limit": 1},
         {"kind": "finish", "answer": "依据手册。"},
     ]

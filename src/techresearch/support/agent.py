@@ -8,11 +8,14 @@ conversation context.
 import inspect
 from copy import deepcopy
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .evidence_coverage import EvidenceScope
+
+if TYPE_CHECKING:
+    from .rag_policy import EvidenceAssessor
 
 MAX_RETRIEVAL_DOCUMENTS = 8
 
@@ -75,7 +78,7 @@ def retrieval_search_options(search, document_limit: int | None, *, scheme: str 
 
 def validated_retrieval_record(value: Any) -> dict[str, Any] | None:
     """Validate fixed audit fields before using or storing the record."""
-    if type(value) is not dict or set(value) != {
+    if type(value) is not dict or set(value) - {"omitted_for_bytes"} != {
         "requested_limit", "adapter_limit_keyword", "returned_count", "retained_count",
     }:
         return None
@@ -88,7 +91,9 @@ def validated_retrieval_record(value: Any) -> dict[str, Any] | None:
         return None
     if type(returned) is not int or returned < 0 or type(retained) is not int:
         return None
-    if retained != min(returned, MAX_RETRIEVAL_DOCUMENTS):
+    omitted = value.get("omitted_for_bytes", 0)
+    if (type(omitted) is not int or omitted < 0 or retained < 0
+            or retained + omitted != min(returned, MAX_RETRIEVAL_DOCUMENTS)):
         return None
     return value
 
@@ -155,6 +160,8 @@ def retrieval_limit_gaps(observation: dict) -> list[str]:
     gaps = []
     if not isinstance(hits, list):
         gaps.append("检索观察超过保存上限，文档片段无法核验")
+    elif audit.get("omitted_for_bytes"):
+        gaps.append("检索观察超过保存上限，已舍弃末尾片段")
     if audit["returned_count"] > (audit["requested_limit"] or MAX_RETRIEVAL_DOCUMENTS):
         gaps.append("检索适配器实际返回超过请求的文档上限，保留真实返回数量及缺口")
     return gaps
@@ -223,6 +230,7 @@ class SupportReActEngine:
         repeat_guard: bool = False,
         grounded_answers: bool = False,
         answer_review: Literal["off", "rules", "model"] = "off",
+        evidence_assessor: "EvidenceAssessor | None" = None,
     ):
         self.provider = provider
         self.retrieval = retrieval
@@ -237,6 +245,7 @@ class SupportReActEngine:
         if answer_review not in ("off", "rules", "model"):
             raise ReActError("不支持的回答复核方式")
         self.answer_review = answer_review
+        self.evidence_assessor = evidence_assessor
         self.tools = tools
         self.owner_id = owner_id
         self.allowed_tools = set(allowed_tools or set())

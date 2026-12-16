@@ -10,7 +10,7 @@ from numbers import Real
 
 import jieba
 from sqlalchemy import String, Text, column, func, select, tuple_, update, values
-from sqlalchemy.orm import load_only
+from sqlalchemy.orm import load_only, undefer
 
 from ..storage import SupportChunk, SupportSource, SupportSourceVersion
 from .faq import ApprovedAnswers
@@ -468,10 +468,40 @@ class SupportRetrievalService:
         self._validate_provider_profile(provider, profile)
         return vectors
 
+    def _section_context(self, session, owner_id, profile, candidates):
+        """Read both neighbors in the same owner/version snapshot as the ranked pool."""
+        if not candidates:
+            return {}
+        base = self._base_query(owner_id, None, profile=profile).where(
+            SupportChunk.embedding.is_not(None), SupportChunk.page.is_(None),
+            SupportChunk.kind.in_(("paragraph", "heading", "passage", "list_item", "code")),
+        )
+        seeds = session.execute(base.with_only_columns(
+            SupportChunk.version_id, SupportChunk.id, SupportChunk.ordinal, SupportChunk.metadata_,
+        ).where(SupportChunk.id.in_([h["chunk_id"] for h in candidates]))).all()
+        positions = {(v, key): n for v, key, n, meta in seeds if section_path(meta)}
+        if not positions:
+            return {}
+        targets = {(v, n + offset) for (v, _), n in positions.items() for offset in (-1, 0, 1) if n + offset >= 0}
+        rows = session.execute(base.options(undefer(SupportChunk.ordinal), undefer(SupportChunk.kind),
+                                            undefer(SupportChunk.metadata_))
+                               .where(tuple_(SupportChunk.version_id, SupportChunk.ordinal).in_(targets)))
+        by_position = {(version.id, chunk.ordinal): (chunk, version, source) for chunk, version, source in rows}
+        context = {}
+        for (v, key), n in positions.items():
+            for delta in (1, -1):
+                adjacent = by_position.get((v, n + delta))
+                if adjacent and same_section(by_position[v, n][0], adjacent[0]):
+                    context.setdefault(key, []).append(self._hit(adjacent))
+        return context
+
     async def search_plan(self, owner_id, query, provider, *, scheme, limit, plan):
         """Batch once, retrieve in one corpus snapshot and rerank against the user's question."""
         queries = [query, *plan["queries"]]
-        if (scheme not in {"hybrid", "hybrid_rerank"} or not 1 <= limit <= 3
+        ranked = plan.get("ranked_limit")
+        valid = (1 <= limit <= 3 if ranked is None else
+                 type(ranked) is int and ranked in (3, 5, 6) and limit == ranked + 2)
+        if (scheme not in {"hybrid", "hybrid_rerank"} or not valid
                 or len(queries) > 4 or any(not q.strip() for q in queries)):
             raise RetrievalError("文档检索计划超出范围")
         profile = validate_embedding_profile(self.profile)
@@ -490,9 +520,13 @@ class SupportRetrievalService:
                 rows = session.execute(base.where(SupportChunk.id.in_(ids), SupportChunk.embedding.is_not(None)))
                 by_id = {row[0].id: self._hit(row) for row in rows}
                 batches.append([by_id[key] for key in ids if key in by_id])
-        candidates, leaders = merge_candidates(batches)
+            candidates, leaders = merge_candidates(batches)
+            if ranked is not None:
+                context = self._section_context(session, owner_id, profile, candidates)
         if scheme == "hybrid_rerank" and candidates:
             candidates = await self._rerank_hits(candidates, query, provider, include_titles=True)
+        if ranked is not None:
+            return ranked_evidence(candidates, ranked, context)
         groups = leaders[1:len(queries)] if plan["strategy"] == "subquestions" else []
         return select_evidence(candidates, groups, limit)
 
@@ -587,6 +621,46 @@ class SupportRetrievalService:
         if any(index < 0 or index >= len(hits) for index, _ in reranked):
             raise RetrievalError("重排序返回了无效位置")
         return [dict(hits[index], rerank_score=float(score)) for index, score in reranked]
+
+
+def section_path(metadata):
+    if (not isinstance(metadata, dict) or metadata.get("method") != "native"
+            or metadata.get("context_policy") != "section_window_v1"):
+        return None
+    path = metadata.get("heading_path")
+    if isinstance(path, list) and path and all(isinstance(part, str) and part.strip() for part in path):
+        return path
+    return None
+
+
+def same_section(one, other):
+    left, right = sorted((one, other), key=lambda chunk: chunk.ordinal)
+    path = section_path(left.metadata_)
+    # A new occurrence of a repeated heading has the same path. A heading
+    # merged with its first paragraph is stored as a passage.
+    return bool(
+        right.ordinal == left.ordinal + 1 and path and path == section_path(right.metadata_)
+        and not left.provenance and not right.provenance and left.page is None and right.page is None
+        and right.kind != "heading" and right.text.split("\n", 1)[0].strip() != path[-1]
+    )
+
+
+def ranked_evidence(candidates, limit, context):
+    direct = []
+    for hit in candidates:
+        if not any(item["chunk_id"] == hit["chunk_id"] for item in direct):
+            direct.append(hit)
+        if len(direct) == limit:
+            break
+    extra = []
+    for seed in direct:
+        for neighbor in context.get(seed["chunk_id"], ()):
+            if any(same_passage(item, neighbor) for item in direct + extra):
+                continue
+            extra.append(dict(neighbor, context_for=seed["chunk_id"]))
+            if len(extra) == 2:
+                return direct + extra
+    return direct + extra
 
 
 def merge_candidates(batches):

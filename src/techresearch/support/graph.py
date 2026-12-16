@@ -22,6 +22,7 @@ from . import (
     grounded_answer,
     manual_terms,
     query_plan,
+    rag_policy,
     semantic_rag,
     source_queries,
 )
@@ -211,7 +212,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         return request_hash(retrieval_config)
 
     def check_retrieval_profile(state):
-        if state.get("grounded_format") == grounded_answer.RAG_FORMAT:
+        if state.get("grounded_format") in grounded_answer.RAG_FORMATS:
             if engine.allowed_tools or coverage_policy(state)[0] is not None:
                 raise ReActError("资料问答的工具范围已变化，不能继续当前运行")
         saved = state.get("retrieval_profile_sha256")
@@ -398,7 +399,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         titles = []
         faq_match = {}
         if semantic:
-            answer_format = grounded_answer.RAG_FORMAT
+            answer_format = (grounded_answer.RAG_FORMAT if config.support_rag_pipeline == "semantic_v1"
+                             else grounded_answer.RAG_V2_FORMAT)
             if not cancelled() and tools:
                 faq_match = await semantic_rag.faq_lookup(engine, state)
             if not cancelled() and not faq_match.get("hit") and callable(getattr(engine.retrieval, "titles", None)):
@@ -520,7 +522,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             return {"action": state["status_action"]}
         if engine.counter is None:
             engine.counter = QwenSizingCounter.from_directory(DEFAULT_RESOURCE_DIR)
-        if state.get("grounded_format") == grounded_answer.RAG_FORMAT:
+        if state.get("grounded_format") in grounded_answer.RAG_FORMATS:
             update = await semantic_rag.decide(engine, state, dispatch, journal, emit)
             if scheme == "auto" and update.get("rag_plan", {}).get("queries"):
                 update = {**update, "retrieval_scheme": "hybrid_rerank",
@@ -903,6 +905,12 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                 "tool_name": action.tool_name, "status": result.get("status"),
             }}
         observation.update(observation_id=str(uuid4()), captured_at=datetime.now(UTC).isoformat())
+        if state.get("grounded_format") == grounded_answer.RAG_V2_FORMAT and observation["kind"] == "retrieval":
+            rag_policy.fit_observation(observation)
+            retained = observation["hits"]
+            context_count = sum("context_for" in hit for hit in retained)
+            public["payload"].update(ranked_count=len(retained) - context_count, context_count=context_count,
+                                     citations=_public_citations(retained))
         if engine.dispatcher is not None:
             count = (await engine.dispatcher.snapshot())["tool_calls"]
         return {"tool_calls": count, "pending_observation": bounded_observation(observation), "pending_event": public}
@@ -1063,6 +1071,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                 compose_system = answer_completeness.system(diagnostic)
             elif scoped:
                 compose_system = answer_scope.scoped_system(diagnostic)
+            elif answer_format == grounded_answer.RAG_V2_FORMAT:
+                compose_system = semantic_rag.DOCUMENT
             elif sourced:
                 compose_system = grounded_answer.sourced_system(diagnostic)
             elif numbered:
@@ -1101,7 +1111,10 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             catalog().build_with_audit, state["observations"], state["confirmed_context"],
             **({"boundaries": boundaries} if section_context else {}),
         )
-        built = builder.build_compose(**inputs, evidence_catalog=entries, numbered_passages=numbered)
+        if grounded and answer_format == grounded_answer.RAG_V2_FORMAT:
+            built = rag_policy.compose_context(builder, inputs, entries, state["rag_plan"], engine.evidence_assessor)
+        else:
+            built = builder.build_compose(**inputs, evidence_catalog=entries, numbered_passages=numbered)
         if state.get("rag_plan") and not general and not built.evidence_catalog:
             return await local_answer(state, [], [*gaps, *built.gaps])
         steps = state["steps"]

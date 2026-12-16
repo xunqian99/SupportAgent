@@ -64,6 +64,8 @@ STEP_FORMAT = "support-grounded-v30"
 LOCAL_FORMAT = "support-grounded-v31"
 AGGREGATE_FORMAT = "support-grounded-v32"
 RAG_FORMAT = "support-rag-v1"
+RAG_V2_FORMAT = "support-rag-v2"
+RAG_FORMATS = (RAG_FORMAT, RAG_V2_FORMAT)
 WITH_LOCAL = (LOCAL_FORMAT, AGGREGATE_FORMAT)
 WITH_STEPS = (STEP_FORMAT, *WITH_LOCAL)
 WITH_METRICS = (METRIC_FORMAT, *WITH_STEPS)
@@ -95,7 +97,7 @@ WITH_QUALITY = (QUALITY_FORMAT, *WITH_PLANNING)
 WITH_COVERAGE = (COVERAGE_FORMAT, *WITH_QUALITY)
 WITH_OBSERVATIONS = (OBSERVED_FORMAT, *WITH_COVERAGE)
 WITH_SCOPE = (SCOPED_FORMAT, *WITH_OBSERVATIONS)
-WITH_TITLES = (SOURCED_FORMAT, RAG_FORMAT, *WITH_SCOPE)
+WITH_TITLES = (SOURCED_FORMAT, *RAG_FORMATS, *WITH_SCOPE)
 WITH_NUMBERS = (NUMBERED_FORMAT, *WITH_TITLES)
 MAX_LINE = 1200
 MAX_RECORDS = 8
@@ -524,6 +526,10 @@ class GroundedAnswer:
     @classmethod
     def from_format(cls, prompt, catalog, version, *, boundaries=()):
         """Use the checkpoint's contract for both live rendering and offline replay."""
+        if version == RAG_V2_FORMAT:
+            from .rag_answer import RagAnswer
+
+            return RagAnswer(prompt, catalog, sourced=True, scoped=False)
         return cls(
             prompt, catalog, sourced=version in WITH_TITLES, scoped=version in WITH_SCOPE, rag=version == RAG_FORMAT,
             observed=version in WITH_OBSERVATIONS, coverage=version in WITH_COVERAGE,
