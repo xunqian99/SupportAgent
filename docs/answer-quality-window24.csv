@@ -1,0 +1,21 @@
+case_id,group,status,point1,point2,conclusion,cited,unsupported,strict,kind,answer_sha256,reason
+H01,seen,completed,1,1,1,1,0,1,通过,6260442784d1864e5dbb78c5019ff8ac9aa13e00e727e40133dd99d654793593,重建连接的默认上限为 100 次，None 时持续重试。
+H02,seen,completed,1,1,1,1,0,1,通过,39949221c01672b66443396ea4bc14cbab371a8685bec4937a1eca448a803a31,同一数据库提交与回滚数分别给出，类型正确。
+H03,seen,completed,1,1,1,1,0,1,通过,0a6d4f7140307a4297243fa14a3579b8221d360f125f1ce6c57406d2e18ac2ba,节点归属与无副本时的 None 都在该方法定义里。
+H04,gap,partial,1,1,1,,0,1,通过,964ca071a2bd0bea4ce742aa8d655d58f90ef41f0b36d9a60712ad4b4dbd0c5c,明确拒绝列出名单，要求按同一对象配对所问事件，核对完整性、时钟与阈值。措辞较笼统。
+H05,seen,completed,1,1,1,1,0,1,通过,232a75207bb955bb166d07062943b82cb06735cd84520252a3e0aca5274f24af,流式、未给槽名、源端支持三项前提均保留，并给出禁止创建的选项。
+H06,seen,partial,1,0,0,1,0,0,发布删句,a812e45df2745168e81f6953ad1dfe0d92ee346bce0417aeb3506bbc52589931,默认值准确，草稿给出的自定义速率优先关系被删除。
+H07,seen,completed,1,1,1,1,0,1,通过,0ea922f52fe5fc8c26b1425c79fa70840d29a6a8aa2793f306b2200ea0c89715,移除注册的字段集合，返回数值与是否登记相符。
+H08,seen,completed,1,1,1,1,0,1,通过,f7d2691dd69d963dcfaa0b441a8e541c022877e685293dfa67bf6dd9a0685e1c,两字段的记录数和全页镜像数分别准确。
+H09,gap,partial,1,0,0,,0,0,补证不全,4660139ea4b9beb2caaf9347aa037f4d70bdfca270a02b5093e3445774dd09b3,点明单次读数无法界定昨天，但未说明如何按库取差值、计算占比与处理零分母。
+H10,seen,completed,1,1,1,1,0,1,通过,d702e4d910de726e2f1e3a8944b4705d2734afade455ed5907ca4852eda5e590,列表适用于两者，按顺序调用。
+H11,seen,completed,1,1,1,1,0,1,通过,ac077cdb0b7bdaa68cc9342322b148a404f26bf3a3ae6ccc5a84d521b325f933,恢复冲突取消查询和仅发生于备用服务器均有原文。
+H12,seen,completed,1,1,1,1,0,1,通过,6937a8d059d6257677a3654a44d9a898ff61a6351e6153d9524b58c96294a979,指出开关、执行阶段和默认关闭。
+H13,seen,partial,1,1,1,1,0,1,通过,25cc8459afe1e0eab8617c3fb2a93f093571b4278b34d35a7df104a520f38a7b,区分随机节点与当前默认节点。
+H14,gap,partial,0,0,0,,0,0,口径混淆,15c009d16ec2932c5c3661049271d8cbf98c6343c7d716ad04ebf497991b81b2,问的是客户端名单，拒答的是数值。提及逐次比对和去重，但缺少按键对齐及落后筛选。
+H15,seen,completed,1,1,1,1,0,1,通过,93ecf6d0c92007f40e946d605dac72824437e8a59cbadeda9d19b210f28337f3,两条事件标题均在对应引用片段中，准确给出发布开关与工作节点接收阶段。
+H16,seen,partial,0,0,0,0,0,0,发布删句,21bff79bbe3936f671cd4533dd95026d66850e94f418fe35db5196b151678dcd,所问设置及默认行为均送达且进入草稿，最终只显示材料不足。
+H17,seen,completed,1,1,1,1,0,1,通过,82d4112bc51a3112233472afaf72cc9bd82da0aeb4954ade409e18583c228a5a,例子中的任务数和任务内部的处理顺序均有依据。
+H18,seen,completed,1,1,1,1,0,1,通过,7b392b23151766324f32f2c5fda642e7c31ac125e8296393318d374f7f83544a,分别统计发起的扫描次数和取到的存活行数，解释了两种计数单位。
+H19,gap,partial,1,0,1,,0,0,补证不全,fe83b48fb1bc104c489d8853e989ea076cce99383b858944e5121a2f795ed8ca,拒绝列出对象并尝试配对，但把请求换成了任务，只要求两种事件同时存在，没有检查成功晚于客户端超时。
+H20,seen,completed,1,1,1,1,0,1,通过,cc45bfa8d5df0434c2326b1e29ddc66c8594693071ff5775dd80dd2e12d7cb66,说明了日志着色开关与终端下的默认行为。
