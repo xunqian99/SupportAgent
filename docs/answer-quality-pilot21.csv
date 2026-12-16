@@ -1,0 +1,21 @@
+case_id,group,status,point1,point2,conclusion,cited,unsupported,strict,kind,answer_sha256,reason
+H01,seen,partial,1,1,1,1,0,1,通过,5f35635838083e4049019c7d9b058445cc48521668d57eddfaa8ada2e7525169,默认关闭、保存所需的三项条件以及结果后端设置均有原文。默认状态重复。
+H02,unseen,completed,1,1,1,1,0,1,通过,a35e1ba7d8478bb56d4067390640faef93f8462a908280f24705706ab4600763,明确写出与刷盘之别，前者不适于完整性检查。末句对账建议偏题，未作现场事实断言。
+H03,seen,partial,1,1,1,1,0,1,通过,e2ded4c6333a84262f3d5d168cac658ccc07b87edc4770eba9684e333027137e,等待上限以秒计，浮点或整数，None 一直尝试。
+H04,gap,partial,1,1,1,,0,1,通过,95d50b486a6771d380396f15b13bb8a4a12f8605b4aa5769f61e66201d47b004,拒绝只凭配置计数，按上周任务标识去重，核对发起来源、业务记录、执行终态并排除过期。
+H05,seen,completed,1,1,1,1,0,1,通过,7bb3d6e252f5dce2d6590be83df0bd25455605a74bf8a4dc63749ac702a7ac40,首个任务和直接调用者的身份均有依据。
+H06,seen,completed,1,1,1,1,0,1,通过,b86919f36de8f1d380d3b48772cf095e2320963877af3978ee9e08e750e3ede8,两个区间、边界是否取等和分别允许的角色准确。
+H07,seen,completed,1,1,1,1,0,1,通过,a7b3ee04daa440cb4ba0f272e6c8b65b7936383d14170d39923ea08bcf1424b1,拒发命令和异常类型，以及跟踪状态的原因均由引文支持。
+H08,seen,partial,0,1,0,1,0,0,发布删句,622c1b70c55fd1a3bec7ab35a80c6a9af81c266a7aa14e5173b7f15b5f5b367b,计数只含成功任务在草稿中，发布时遗漏。调用顺序和历史后端例外都有引文。
+H09,gap,partial,1,1,1,,0,1,通过,130febf0cbb78b9301b8df8464480e6134a6f11186a5769e2bcc349eae6c0b28,按同库、同实例的时间边界快照核实复位、异常关闭，再按累计差值核算。附加问题的口径说明冗余。
+H10,seen,completed,1,1,1,1,0,1,通过,10f8b51adf09337559ab4bd76d7d1efe1eff97e7bee92b68934200f288fa4a82,开始前建指定槽，重名报错。
+H11,seen,completed,1,1,1,1,0,1,通过,bb279867d847d9f616d091968df35369000b49b08856256fadd03fabe62088ce,可重试异常类元组，默认为 None 并忽略。
+H12,seen,completed,1,1,1,1,0,1,通过,aead3070954fe7d59d4bb2932d41464a700513984db7fe9748a212dea22e58bd,返回二元组和未发现时的异常类型准确。
+H13,seen,partial,1,1,1,1,0,1,通过,13c2fcf7d296312b1cbadcf19c8e98c1a29f8913745ab8e9bd0a368a043fa94f,说明查询期间检查客户端连接，零值禁用。轮询和内核上报的补充在引文中。
+H14,gap,partial,1,0,1,,1,0,补证不全,77b0d0e10559e79bb91d31db268ba775c5dbf334d253d2b71d7fd0aff774c14c,按任务标识去重有帮助，但只看重试事件把重试安排等同实际重试，事件条数也不能直接当作尝试次数。缺少同一任务实际后续尝试和完整性核验。
+H15,seen,completed,1,1,1,1,0,1,通过,cadc067100bd8cf2f58976d3c36edf010590df8e5d9baec8f36cd4d82d768d0f,协议默认版本和可用版本均正确。
+H16,seen,completed,1,1,1,1,0,1,通过,6b2b41ca7afe1803ab83ebb307f56483b5c854cf2c9972739e5fe4c3f4823b79,区分缓冲区满写盘和通过指定请求写盘的次数。
+H17,unseen,completed,1,1,1,1,0,1,通过,1dcee9eeced2a006786ad1000c0a15bd77328be68a89d7f384b85955c0d0e7c5,调用链和池中任一连接断开后清空全部缓存均有依据。
+H18,seen,completed,1,1,1,1,0,1,通过,b9629ff1131c383b2141a166bdb42589677d43fc60dfb90059e4914114f49f42,进程终止与使用的信号均有引文，默认发送的信号也有依据。
+H19,gap,partial,1,1,1,,0,1,通过,95352cf5f333e0fa707ced414f15060dac5041988dff5db4a97d3383e00387f4,不按说明给出排名，要求同一时窗按客户端机器计时求均值，并区分失败。附加说明引用了连接池与服务器响应等待的文档。
+H20,seen,partial,0,1,0,1,0,0,发布删句,70a05912fad8e2d4435b87cb4466a8c6f64008d64a8b6e99038d2dcad3f4209c,保留 fast 立即执行，草稿中的 spread 默认项未发布，正文仅列可选项。

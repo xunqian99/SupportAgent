@@ -48,7 +48,9 @@ BOUND_FORMAT = "support-grounded-v18"
 CONTEXT_FORMAT = "support-grounded-v19"
 DECLARATION_FORMAT = "support-grounded-v20"
 CLAUSE_FORMAT = "support-grounded-v21"
-WITH_DECLARATIONS = (DECLARATION_FORMAT, CLAUSE_FORMAT)
+SIGNATURE_FORMAT = "support-grounded-v22"
+WITH_CLAUSES = (CLAUSE_FORMAT, SIGNATURE_FORMAT)
+WITH_DECLARATIONS = (DECLARATION_FORMAT, *WITH_CLAUSES)
 WITH_CONTEXT = (CONTEXT_FORMAT, *WITH_DECLARATIONS)
 WITH_BINDING = (BOUND_FORMAT, *WITH_CONTEXT)
 WITH_INTENT = (INTENT_FORMAT, *WITH_BINDING)
@@ -496,14 +498,14 @@ class GroundedAnswer:
             relations=version in WITH_RELATIONS, sections=version in WITH_SECTIONS,
             intent=version in WITH_INTENT, bound=version in WITH_BINDING, boundaries=boundaries,
             contextual=version in WITH_CONTEXT, declarations=version in WITH_DECLARATIONS,
-            clauses=version == CLAUSE_FORMAT,
+            clauses=version in WITH_CLAUSES, signatures=version == SIGNATURE_FORMAT,
         )
 
     def __init__(self, prompt, catalog, *, sourced=True, scoped=True, observed=True, coverage=True,
                  quality=False, planned=False, conditional=False, complete=False, indexed=False,
                  publish=False, fields=False, claims=False, manual=False, balanced=False, definitions=False,
                  semantic=False, relations=False, sections=False, intent=False, bound=False,
-                 contextual=False, declarations=False, clauses=False, boundaries=()):
+                 contextual=False, declarations=False, clauses=False, signatures=False, boundaries=()):
         packet = json.loads(prompt)
         self.sourced = sourced
         self.scoped = sourced and scoped
@@ -552,6 +554,7 @@ class GroundedAnswer:
         self.bound = self.intent and bound
         self.declarations = self.bound and declarations
         self.clauses = self.declarations and clauses
+        self.signatures = self.clauses and signatures
         self.gap_only = (
             question_coverage.operational_gap(self.question, contextual=contextual)
             if self.bound and not self.response and not packet.get("confirmed_context")
@@ -561,7 +564,9 @@ class GroundedAnswer:
         )
         self.boundaries = frozenset(boundaries)
         self.measurement = (
-            question_coverage.measurement_advice(self.question, occupancy=self.clauses)
+            question_coverage.measurement_advice(
+                self.question, occupancy=self.clauses, attempts=self.signatures
+            )
             if self.declarations and self.gap_only else None
         )
         self.measurement_source = None
@@ -775,7 +780,7 @@ class GroundedAnswer:
             if bind:
                 binding = section_context.declaration(
                     key, fragment, statement, self.question, self.entries, self.delivered, self.boundaries,
-                    options=self.declarations, clauses=self.clauses,
+                    options=self.declarations, clauses=self.clauses, signatures=self.signatures,
                 )
                 if not binding:
                     return None

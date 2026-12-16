@@ -382,7 +382,7 @@ _REPEATED = re.compile(r"重试|重发|重传|重投|重新提交|重新发送|�
 _TIMEOUT = re.compile(r"超时|未(?:获|收到)?确认|没(?:有)?收到确认|未应答|无响应")
 
 
-def measurement_advice(question, *, occupancy=False):
+def measurement_advice(question, *, occupancy=False, attempts=False):
     """Checks for an explicitly unobserved outcome. Never infer a value or an event."""
     if (
         occupancy
@@ -413,6 +413,16 @@ def measurement_advice(question, *, occupancy=False):
         return (
             "核对所问时段内的原始操作记录和成功回执，按同一业务对象标识关联每次尝试的时间和结果",
             f"核对首次失败、后续{action[0]}和最终成功确认的完整顺序，按对象标识去重计数，单列缺少记录的对象",
+        )
+    if (attempts and _REPEATED.search(question)
+        and not re.search("未|没有|成功|失败|拒绝|取消|超时|耗时|安排|计划|调度|终止|限制|用完", question)):
+        count = (
+            "按原对象标识去重，统计实际发生重复尝试的不同对象数"
+            if objects else "按每次尝试标识去重，统计实际重复尝试的次数"
+        )
+        return (
+            "核对目标环境和所问时间窗内的执行明细及覆盖范围，按同一对象标识关联首次操作和后续实际尝试",
+            f"核对每次启动记录、尝试标识和时点，排除只有安排而没有实际执行的记录，{count}，单列无法确认的部分",
         )
     if (
         _TIMEOUT.search(question) and re.search("关闭|中止|断开|断连|失败|取消|终止", question)

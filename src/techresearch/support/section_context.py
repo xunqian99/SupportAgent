@@ -161,7 +161,8 @@ class Heading:
         return bool(word.search(question) and not word.search(body))
 
 
-def heading_for(key, entries, delivered, boundaries, *, inline=False, attribute=False, typed_option=False):
+def heading_for(key, entries, delivered, boundaries, *, inline=False, attribute=False, typed_option=False,
+                signature=False):
     """Only a named option declaration can supply its own missing option name."""
     selected = entries[key]
     current = selected["citation"]
@@ -191,6 +192,8 @@ def heading_for(key, entries, delivered, boundaries, *, inline=False, attribute=
     c = entry["citation"]
     source = c["quote"]
     pattern = _TYPED_OPTION if typed_option else _ATTRIBUTE if attribute else _HEADING
+    if signature:
+        pattern = _SIGNATURE
     match = pattern.search(source)
     if not match and inline:
         match = _INLINE.search(source)
@@ -200,6 +203,8 @@ def heading_for(key, entries, delivered, boundaries, *, inline=False, attribute=
     span = passage_span(entry, delivered[other], last, last, grouped=True)
     if not span or match.start("heading") < span[0]:
         return None
+    if signature:
+        return _signature_title(other, match, c["start"])
     alias, name = match.groupdict().get("alias", ""), match["name"]
     if alias.startswith("-") != name.startswith("--"):
         return None
@@ -304,8 +309,54 @@ def _duration(statement, body):
     return pair[2], unit
 
 
+_SIGNATURE = re.compile(
+    r"(?:^|(?:\r?\n){2})(?P<heading>"
+    r"(?P<method>[a-z][a-z0-9_]{1,48})\(\)"
+    r"|(?:(?P<alias>-[a-zA-Z]) (?P<choices>\{[a-z][a-z0-9_|-]{1,80}\})(?:\r?\n){2})?"
+    r"(?P<flag>--[a-z][a-z0-9_-]{1,48})=(?P<values>\{[a-z][a-z0-9_|-]{1,80}\})"
+    r")\s*\Z"
+)
+
+
+def _signature_title(key, match, offset):
+    name = match["method"] or match["flag"]
+    if re.search(r"password|credential|secret|token|private|api_key", name, re.I):
+        return None
+    if match["choices"] and match["values"] != match["choices"]:
+        return None
+    start = offset + match.start("heading")
+    span = dict(quote=match["heading"], start=start, end=start + len(match["heading"]))
+    return Heading(key, span, frozenset([name]))
+
+
+def _signature_body(title, statement, body):
+    """Only attach a signature to its own first paragraph and explicit enum default."""
+    name = next(iter(title.names))
+    if re.search(r"(?i)\b(?:example|unless|except)\b|[{}#¶]|://", body):
+        return False
+    if name.startswith("--"):
+        choices = title.span["quote"].split("={")[-1].rstrip("}").split("|")
+        defaults = re.findall(r"\b([a-z][a-z0-9_-]*)\s*\((?:the )?default\)", body)
+        if len(defaults) != 1 or defaults[0] not in choices or len(set(choices)) < 2:
+            return False
+        if not all(re.search(rf"\b{re.escape(word)}\b", body) for word in choices):
+            return False
+        if re.search(r"\b(?:if|not|never|example)\b|--[a-z]", body, re.I):
+            return False
+        option, value = re.escape(name), re.escape(defaults[0])
+        return bool(re.fullmatch(
+            rf"(?:省略\s*{option}\s*时(?:采用|使用|取)|{option}\s*默认(?:值)?(?:为|是|采用)?)"
+            rf"\s*{value}(?:\s*模式)?(?:，即默认值)?。?", statement,
+        ))
+    return (
+        name + "()" in statement
+        and bool(re.match(r"^(?:Returns?|Gets?|Sets?|Creates?|Lists?|Checks?) ", body))
+        and not re.search(r"默认|缺省|必须|唯一|始终|只有|[0-9]", statement)
+    )
+
+
 def declaration(key, number, statement, question, entries, delivered, boundaries, *, options=False,
-                clauses=False):
+                clauses=False, signatures=False):
     """Pair a proven heading with just its first paragraph, excluding the next topic."""
     entry = entries[key]
     c = entry["citation"]
@@ -320,6 +371,17 @@ def declaration(key, number, statement, question, entries, delivered, boundaries
     if not body.endswith((".", "。")) or _NEWTOPIC.match(body) or len(body) < 12:
         return None
     typed = bool(_TYPED.match(body))
+    if signatures and not typed:
+        if number == 1:
+            signature = heading_for(key, entries, delivered, boundaries, signature=True)
+        else:
+            before = passage_span(entry, packet, number - 1, number - 1, grouped=True)
+            if not before or before[1] != start:
+                return None
+            match = _SIGNATURE.search(c["quote"][before[0]:start])
+            signature = _signature_title(key, match, c["start"] + before[0]) if match else None
+        if signature and signature.matches(question) and signature.matches(statement):
+            return (signature, body, None) if _signature_body(signature, statement, body) else None
     described = (
         options and not typed and re.match(r"^(?:Specifies|Sets|Determines|Controls|Defines) ", body)
         and not re.search(r"缺省|[0-9]|[=<>]", statement)

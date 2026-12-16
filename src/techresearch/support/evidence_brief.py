@@ -17,6 +17,7 @@ from .grounded_answer import (
     BOUND_FORMAT,
     CONTEXT_FORMAT,
     SECTION_FORMAT,
+    SIGNATURE_FORMAT,
     WITH_BINDING,
     WITH_DECLARATIONS,
     WITH_INDEX,
@@ -99,11 +100,19 @@ MEASUREMENT_DOCUMENT = """用户要确认现场情况，但缺少实测证据。
 用“无法”开头说明不能确定的具体结果，末尾 [LIMIT]。接着写两行互补建议，各用“核对”开头，末尾 [CHECK]。指出原始记录、对象标识和时间窗，再说明如何逐条验证结果。时间相关不能代替对象和结果证据。问次数就数事件，问对象数就按对象去重，只有比例才需分母。区分尝试与最终结果。不要报告测量值或附带事实，不写数字、外文、凭据或命令。最后另起一行 END。"""
 
 
+SIGNATURE_DOCUMENT = DECLARATION_DOCUMENT + (
+    "\n逐行自检。每一问的第一句就写答案，紧接支持它的标签。"
+    "若段首是对上一段末尾名称的说明，连引这两段。只用直接支持此句的最短参数名或方法名，"
+    "不要把整个类路径或上级配置拼接进去。每句独立写明对象，不用前者、后者。"
+    "定义仅描述该词含义，不推断此刻的现场情况。避免附加版本沿革、旁支知识或其他核查任务。"
+)
+
+
 def document_system(version, state):
     if version in WITH_DECLARATIONS:
         if question_coverage.needs_observations(state, followups=True):
             return MEASUREMENT_DOCUMENT
-        return DECLARATION_DOCUMENT
+        return SIGNATURE_DOCUMENT if version == SIGNATURE_FORMAT else DECLARATION_DOCUMENT
     if version == CONTEXT_FORMAT:
         return GAP_DOCUMENT if question_coverage.needs_observations(state) else BOUND_DOCUMENT
     if version != BOUND_FORMAT:
