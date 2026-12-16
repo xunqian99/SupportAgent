@@ -25,8 +25,11 @@ def require(condition, message):
         raise ValueError(message)
 
 
+TRIALS = ["pilot21","signature22"]
+
+
 def verify(base, *, batch="semantic"):
-    name, manifest, history = {
+    suites = {
         "semantic": ("semantic-holdout-20-1215", MANIFEST, ()),
         "intent": (
             "intent-holdout-20-1216",
@@ -43,7 +46,16 @@ def verify(base, *, batch="semantic"):
             ROOT / "docs/answer-quality-proof20-holdout.json",
             ("relations-blind-20-1216", "intent-blind-20-1216", "context19-blind-20-1216"),
         ),
-    }[batch]
+    }
+    if batch in TRIALS:
+        history = (*suites["proof20"][2], "proof20-combined-1216")
+        earlier = tuple(f"{key}-blind-20-1216" for key in TRIALS[: TRIALS.index(batch)])
+        suites[batch] = (
+            f"{batch}-holdout-20-1216",
+            ROOT / f"docs/answer-quality-{batch}-holdout.json",
+            (*history, *earlier),
+        )
+    name, manifest, history = suites[batch]
     package = base / name
     frozen = json.loads(manifest.read_bytes())
     require(frozen == json.loads((package / "manifest.json").read_bytes()), "manifest changed")
@@ -311,14 +323,18 @@ def review(base, *, batch):
         and spent / UNITS == frozen["estimated_yuan"] == report["estimated_yuan"],
         "cost",
     )
-    if batch in ("bound", "proof20"):
-        earlier = review(base, batch="intent" if batch == "bound" else "bound")
+    if batch in ("bound", "proof20", *TRIALS):
+        chain = ["intent", "bound", "proof20", *TRIALS]
+        earlier = review(base, batch=chain[chain.index(batch) - 1])
+        limit = 100 if batch in TRIALS else 12
+        if batch in TRIALS:
+            require(plan["cap_yuan"] == 6, "trial cap")
         prior = round(earlier.get("cumulative_yuan", earlier["estimated_yuan"]) * UNITS)
         require(
             prior == plan["previous_charge"]
             and report["previous_yuan"] == prior / UNITS
-            and report["cumulative_budget_yuan"] == plan["cumulative_cap_yuan"] == 12
-            and prior + cap <= 12 * UNITS
+            and report["cumulative_budget_yuan"] == plan["cumulative_cap_yuan"] == limit
+            and prior + cap <= limit * UNITS
             and report["cumulative_yuan"] == (spent + prior) / UNITS,
             "cumulative budget",
         )
@@ -347,7 +363,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=Path, default=ROOT / "artifacts/support-agent/S6")
     parser.add_argument(
-        "--batch", choices=["semantic", "intent", "bound", "proof20"], default="semantic"
+        "--batch", choices=["semantic", "intent", "bound", "proof20", *TRIALS], default="semantic"
     )
     parser.add_argument(
         "--review", action="store_true", help="Also verify sealed answers, labels and cost"

@@ -274,7 +274,7 @@ def assumes_record(text):
     )
 
 
-def operational_gap(question, *, contextual=False):
+def operational_gap(question, *, contextual=False, expanded=False):
     """A question about actual measurements with explicitly missing observations."""
     if not re.search(
         r"(?:仅凭|只凭|光靠|只靠|只给|只有|只看|仅有|仅根据|单靠).{0,28}"
@@ -293,7 +293,7 @@ def operational_gap(question, *, contextual=False):
         return ""
     if not re.search(
         r"当前|实际|现场|这台|这周|本周|今[早天日晨]|昨天|昨日|昨晚|上周|上月|今晚|明天|现在|生产环境",
-        question,
+        re.sub(r"过去(?:一|两|几)?(?:周|月|天)", "上周", question) if expanded else question,
     ):
         return ""
     if re.search(r"(?:编号|清单|名单)", question) and re.search(r"数量|总数|多少", question):
@@ -302,7 +302,9 @@ def operational_gap(question, *, contextual=False):
         r"多少|几[个次条笔份台]|数值|峰值|总量|总数|数量|比率|命中率|占比|分位数", question
     ) or (contextual and re.search(r"实际[^，。？\n]{1,16}[量率值数](?=吗|呢|[？?]|$)", question)):
         return "无法仅凭现有资料确定所问范围内的实际数值"
-    if re.search(r"哪些|哪一[个笔条]|清单|名单|编号", question):
+    if re.search(r"哪些|哪一[个笔条]|清单|名单|编号", question) or (
+        expanded and re.search(r"列出|哪[台批个类套组种家]|哪个|谁|最长|最短|排名",question)
+    ):
         return "无法仅凭现有资料确定该时段涉及的具体对象"
     return ""
 
@@ -335,7 +337,7 @@ def _measurement_only(question, *, followups=False):
     return True
 
 
-def needs_observations(state, *, followups=False):
+def needs_observations(state, *, followups=False, expanded=False):
     """A restrictive answer is appropriate only for a standalone measurement request."""
     question = state["question"]
     if state.get("confirmed_context") or state.get("provided_evidence") is not None:
@@ -347,8 +349,11 @@ def needs_observations(state, *, followups=False):
         and messages[0].get("content") == question
     ):
         return False
-    if not operational_gap(question, contextual=True) or not _measurement_only(
-        question, followups=followups
+    inquiry = question
+    if expanded and re.search(r"(?:超过|超出|大于|长于|少于|低于)[零一二两三四五六七八九十百千\d]+(?:毫秒|秒|分钟|小时|天)", question):
+        inquiry = re.sub(r"列出", "哪些", question)
+    if not operational_gap(question, contextual=True, expanded=expanded) or not _measurement_only(
+        inquiry, followups=followups
     ):
         return False
     # A version or a date is not a reading. Otherwise keep the full answer
@@ -359,6 +364,8 @@ def needs_observations(state, *, followups=False):
         " ",
         question,
     )
+    if expanded:
+        content = re.sub(r"(?:超过|超出|大于|长于|少于|低于)[零一二两三四五六七八九十百千\d]+(?:毫秒|秒|分钟|小时|天)", "阈值", content)
     if re.search(r"\d|[零〇一二两三四五六七八九十百千万亿]{2,}", content):
         return False
     # Preserve a second, answerable request regardless of its position.
@@ -382,8 +389,23 @@ _REPEATED = re.compile(r"重试|重发|重传|重投|重新提交|重新发送|�
 _TIMEOUT = re.compile(r"超时|未(?:获|收到)?确认|没(?:有)?收到确认|未应答|无响应")
 
 
-def measurement_advice(question, *, occupancy=False, attempts=False):
+def measurement_advice(question, *, occupancy=False, attempts=False, expanded=False):
     """Checks for an explicitly unobserved outcome. Never infer a value or an event."""
+    if expanded and "平均" in question and re.search("耗时|时间|时长|多久", question):
+        return (
+            "核对同一时窗各对象的原始起止记录和标识，按相同口径汇总总耗时与调用次数，若用累计值则先检查重置并计算起止差值",
+            "核对各组有效次数，排除零次和缺失的样本，用总耗时除以对应次数得到平均耗时，统一单位后比较并标记并列项",
+        )
+    if expanded and re.search("超过|超出|大于|长于|少于|低于", question) and re.search("毫秒|秒|分钟|小时|天",question):
+        return (
+            "核对所问环境和时段的原始事件明细，按同一对象和尝试标识配对所问的起止事件，确认记录完整并对齐时区和时钟",
+            "核对每对终点减去起点的时间差，统一单位后按所问阈值及比较方向筛选，列出符合条件的标识并单列缺失记录",
+        )
+    if expanded and _REPEATED.search(question) and re.search("最终.*失败|仍.*失败", question):
+        return (
+            "核对所问时窗和环境的执行明细，按对象标识关联首次尝试、后续实际执行和最终结果，排除仅有安排的记录",
+            "核对最后一次执行的失败终态及后续记录，排除尚未结束或随后成功的对象，按标识去重并单列记录不完整者",
+        )
     if (
         occupancy
         and re.search(r"同时|并发|在用|占用", question)

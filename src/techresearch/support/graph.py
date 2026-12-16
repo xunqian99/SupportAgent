@@ -377,7 +377,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if getattr(config, "support_quality_mode", False) is True:
             answer_format = grounded_answer.QUALITY_FORMAT
             if callable(getattr(engine.retrieval, "titles", None)):
-                answer_format = grounded_answer.SIGNATURE_FORMAT
+                answer_format = grounded_answer.REVIEWED_FORMAT
                 if (not cancelled() and planning and getattr(engine, "grounded_answers", False)
                         and effective == "hybrid_rerank" and not engine.allowed_tools
                         and policy is None and hint is None and tools >= 4 and steps >= 5
@@ -506,6 +506,11 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         complete = sourced and state.get("grounded_format") in grounded_answer.WITH_COVERAGE
         if state.get("manual_terms") and not engine.allowed_tools and policy is None and complete:
             decision_system += answer_quality.DOCUMENT_SEARCH if quality else answer_completeness.DOCUMENT_SEARCH
+            if state.get("grounded_format") == grounded_answer.REVIEWED_FORMAT:
+                decision_system += (
+                    "\n参数列表和调用签名只能证明名称、类型和列出的默认值。若用户问含义、作用或限制，"
+                    "检查返回正文能否直接回答每一项。只有签名缺解释时，以关键参数名和解释中的英文短语补查。"
+                )
         elif state.get("manual_terms") and not engine.allowed_tools and policy is None:
             decision_system += query_plan.SOURCE_GUIDANCE if sourced else MANUAL_GUIDANCE
         if sourced and engine.allowed_tools and policy is None:

@@ -1,0 +1,21 @@
+case_id,group,status,point1,point2,conclusion,cited,unsupported,strict,kind,answer_sha256,reason
+H01,seen,completed,1,1,1,1,0,1,通过,19d35b155d8a407d2797eadd3dd7da4eba3a57db8a4f594808aca5248bc2c0de,堆栈和 tblib 依赖、安装工具均有引文。
+H02,seen,partial,0,1,0,1,0,0,发布删句,a8caf8348d4a473e7db020a2cd0177f7a9c6ebab6627560cb6392a143855ed14,属主和属组区分正确，草稿中默认组的归属没有呈现。
+H03,seen,completed,1,1,1,1,0,1,通过,c795e8ccf360b05adc8ec3db4bd6761311aa078960cf6ef974054cd349fa40f6,返回存活副本列表且是旧方法的别名。
+H04,gap,completed,1,0,1,,0,0,补证不全,097f955d84130b39cc9098e929bed49476016a3b85080adeb9f4a16565083de2,拒绝给出清单并按标识配对，但没有对齐时钟或说明如何筛选超过十分钟的任务。
+H05,seen,partial,0,0,0,0,0,0,发布删句,21bff79bbe3936f671cd4533dd95026d66850e94f418fe35db5196b151678dcd,绝对路径和不存在或为空的目录条件均被过滤，最终只说材料不足。
+H06,seen,partial,1,1,1,1,0,1,通过,ce6b3d8547f3153491687fc4f111ec5b78dd848792021d4b37d0c970d25230fd,异常类列表或元组，明确所列异常不会自动重试，涵盖所问情形。显式重叠例外说明未发布。
+H07,seen,partial,0,1,0,1,0,0,发布删句,540bb561a5414e9c508c87ccc62f36905d277cd82ac3870ce361db32e004f827,保留了两者的毫秒单位和自身耗时定义，缺少总时间包含被调用函数的结论。
+H08,seen,partial,0,0,0,0,0,0,检索缺失,d41c55fca407a66cc7c8252eac7abf07a39b2231f155bf17fece2919b18d3e35,参考定义没有送达，最终仅建议比较线程，没有回答存储位置和可见范围。
+H09,gap,partial,1,1,1,,0,1,通过,57bd2948819b9e8df83d9e5d56bb01e86020bda80e52076be9da18a7fb614f27,保留判断并指定昨日范围、队列、成功记录、按标识去重和关联发布记录。
+H10,seen,completed,1,1,1,1,0,1,通过,3a3be821e2678d7a1b96839b099e5b0ad53e40db5e779f9deb17453b9b33cbfe,事件、心跳频率和单位直接对应。
+H11,seen,completed,1,1,1,1,0,1,通过,bee15dbe1245d7450a8cb2d1413c0c6e978bfa96aa99d2b79a7cd4389e0006cb,区分同一条最后收到的消息的发送时间和接收时间。
+H12,seen,completed,1,1,1,1,0,1,通过,e4b3c859ef8558a86e55bec99cc0d96888310eadece0597bc5bb88e82b05920e,给出默认选项和两种跟踪范围。
+H13,seen,completed,1,1,1,1,0,1,通过,c8a13581d248d1e7f2120d2b63ce4238750a7ad0deaa992fbd00dd4907f6afad,默认关闭，队列名称与交换机均有引文，重复了默认值。
+H14,gap,partial,0,0,0,,0,0,补证不全,841afcbdf135cff5d2879ed7a30a5dd9a953e8ff7bb58129c1158279bf458407,缺证结论被删，未说明按有效调用数计算平均及排除零次。
+H15,seen,completed,1,1,1,1,0,1,通过,dd4bf55f3e902da275811496f206d274f4bfba6358f5b0529382f1f611ccb792,停止清理扫描原因与分配数有直接依据。
+H16,seen,partial,1,0,1,1,0,0,发布删句,01aa9c4617ba14a80405b196aaece4faf9d8fa00d962a4342c62459c855d6d3b,保留状态包间隔和单位，零值行为及服务器主动请求的例外被过滤。
+H17,unseen,completed,1,1,1,1,0,1,通过,d84678e64216747239973ed9cd7161286587af5600cf2b1318faa30689599a33,默认值以及两种模式是否写盘均准确。
+H18,seen,partial,0,1,0,1,0,0,发布删句,dc1da45ed034c44fbbddae87a52c1efc685de8d87ec25688909e86706de46e80,保留编码器，另一方法只回答了集群版本，未给出要求的字典返回类型。
+H19,gap,partial,1,1,1,,1,0,口径混淆,74dc563c551bd4429ba96c1d7a8eb447854f6070671ce72269b80a4e986bcd7b,拒绝列任务并要求按标识核对重试与终态。但又建议把重试事件直接当尝试次数，仍没有核实实际执行。
+H20,seen,completed,1,1,1,1,0,1,通过,cfc60d3012f729ce32009c14ac9d55f4ea327388f53cc06137c04541b9b1664d,给出两阶段序列化默认值和不压缩。

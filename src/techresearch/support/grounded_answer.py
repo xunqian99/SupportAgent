@@ -15,6 +15,7 @@ from . import (
     manual_definitions,
     manual_terms,
     question_coverage,
+    reviewed_claims,
     section_context,
     semantic_evidence,
 )
@@ -49,7 +50,9 @@ CONTEXT_FORMAT = "support-grounded-v19"
 DECLARATION_FORMAT = "support-grounded-v20"
 CLAUSE_FORMAT = "support-grounded-v21"
 SIGNATURE_FORMAT = "support-grounded-v22"
-WITH_CLAUSES = (CLAUSE_FORMAT, SIGNATURE_FORMAT)
+REVIEWED_FORMAT = "support-grounded-v23"
+WITH_SIGNATURES = (SIGNATURE_FORMAT, REVIEWED_FORMAT)
+WITH_CLAUSES = (CLAUSE_FORMAT, *WITH_SIGNATURES)
 WITH_DECLARATIONS = (DECLARATION_FORMAT, *WITH_CLAUSES)
 WITH_CONTEXT = (CONTEXT_FORMAT, *WITH_DECLARATIONS)
 WITH_BINDING = (BOUND_FORMAT, *WITH_CONTEXT)
@@ -498,14 +501,15 @@ class GroundedAnswer:
             relations=version in WITH_RELATIONS, sections=version in WITH_SECTIONS,
             intent=version in WITH_INTENT, bound=version in WITH_BINDING, boundaries=boundaries,
             contextual=version in WITH_CONTEXT, declarations=version in WITH_DECLARATIONS,
-            clauses=version in WITH_CLAUSES, signatures=version == SIGNATURE_FORMAT,
+            clauses=version in WITH_CLAUSES, signatures=version in WITH_SIGNATURES,
+            reviewed=version == REVIEWED_FORMAT,
         )
 
     def __init__(self, prompt, catalog, *, sourced=True, scoped=True, observed=True, coverage=True,
                  quality=False, planned=False, conditional=False, complete=False, indexed=False,
                  publish=False, fields=False, claims=False, manual=False, balanced=False, definitions=False,
                  semantic=False, relations=False, sections=False, intent=False, bound=False,
-                 contextual=False, declarations=False, clauses=False, signatures=False, boundaries=()):
+                 contextual=False, declarations=False, clauses=False, signatures=False, reviewed=False, boundaries=()):
         packet = json.loads(prompt)
         self.sourced = sourced
         self.scoped = sourced and scoped
@@ -555,8 +559,10 @@ class GroundedAnswer:
         self.declarations = self.bound and declarations
         self.clauses = self.declarations and clauses
         self.signatures = self.clauses and signatures
+        self.reviewed = self.signatures and reviewed
+        self.confirmed_claims = 0
         self.gap_only = (
-            question_coverage.operational_gap(self.question, contextual=contextual)
+            question_coverage.operational_gap(self.question, contextual=contextual, expanded=self.reviewed)
             if self.bound and not self.response and not packet.get("confirmed_context")
             and (not contextual or packet.get("limits", {}).get("needs_observations") is True)
             and all(e.get("kind") == "document" for e in catalog)
@@ -565,7 +571,7 @@ class GroundedAnswer:
         self.boundaries = frozenset(boundaries)
         self.measurement = (
             question_coverage.measurement_advice(
-                self.question, occupancy=self.clauses, attempts=self.signatures
+                self.question, occupancy=self.clauses, attempts=self.signatures, expanded=self.reviewed
             )
             if self.declarations and self.gap_only else None
         )
@@ -989,6 +995,34 @@ class GroundedAnswer:
             reserve += 1
         return len(self.emitted) + reserve >= MAX_RECORDS
 
+    def _confirmed(self, line):
+        match = reviewed_claims.selected(line, self.hints, self.entries, self.delivered)
+        if not match:
+            return None
+        key, number, statement, spans = match
+        source = "".join(s["quote"] for s in spans)
+        title = self.delivered[key]["citation"].get("title")
+        if (
+            self._private(statement)
+            or not _displayable(statement, source=source)
+            or not answer_scope.document_in_scope(statement, chinese=self.chinese)
+            or not answer_scope.has_source_terms(statement, source)
+            or not reviewed_claims.validate(statement, source, _markers)
+            or not answer_quality.supported_scope(self.question, statement, title, source)
+            or not answer_quality.supported_claim(self.question, statement, title, source)
+            or not answer_quality.preserves_condition(statement, source)
+            or not manual_terms.review_claim(statement, source)
+            or not section_context.preserves_scope(statement, source)
+            or manual_clauses.necessary_condition(statement, source) is False
+            or not fact_relations.valid(statement, source)
+            or not set(_COMPONENT.findall(statement.lower())) <= set(_COMPONENT.findall(source.lower()))
+        ):
+            return None
+        text = f"{statement} [{key}]。"
+        self.witnesses.setdefault(text, [(key, span) for span in spans])
+        self.confirmed_claims += 1
+        return [key, number, statement], text
+
     def _accept(self, raw):
         line = raw.strip()
         if not line:
@@ -1040,7 +1074,9 @@ class GroundedAnswer:
         if self._reserve_for_evidence(item[0] if isinstance(item, tuple) else item):
             self._reject()
             return None
-        if isinstance(item, tuple):
+        if self.reviewed and (confirmed := self._confirmed(line)):
+            item, text = confirmed
+        elif isinstance(item, tuple):
             text = self._render_pair(item) or self._adjacent_definition(item) or self._separate_claims(item)
             item = item[0]
         else:
@@ -1241,6 +1277,10 @@ class GroundedAnswer:
                     return
 
     def _missing_samples(self):
+        if self.confirmed_claims and not self.gap_only and not self.response:
+            # The second pass already checked coverage. Avoid repeating defaults
+            # and injecting unrelated operational advice into a manual answer.
+            return
         if self.measurement:
             for i, step in enumerate(self.measurement):
                 text = None
