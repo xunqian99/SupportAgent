@@ -1,0 +1,22 @@
+{
+  "format": "support-holdout-v4",
+  "created": "2026-12-16",
+  "implementation_commit": "f921b0ca724653105489261683904e751cac815b",
+  "protocol": "docs/ANSWER_QUALITY_PLAN.md",
+  "case_count": 40,
+  "doc_qa": 32,
+  "unanswerable": 8,
+  "points": 80,
+  "spans": 38,
+  "threshold": 37,
+  "known_questions": 432,
+  "normalized_question_overlap": 0,
+  "maximum_normalized_sequence_similarity": 0.680412,
+  "known_questions_sha256": "7addf247287209f83eb6bd185bab5dfddf2ff7d220a62593ef2475c6106461e1",
+  "files": {
+    "inputs/questions.json": "16a1158b99bf738e2ae1a5b6059f553981f3fa25a9e281d765f06858b058c34f",
+    "review/rubric.json": "2ef9b287ef19c72955e64fe8fbc6a794bd18893c53ca13fd7dc7fe8bb134131b"
+  },
+  "human_reviewed": false,
+  "model_run_at_freeze": false
+}
