@@ -26,7 +26,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
-TRIALS = ["pilot21", "signature22", "review23", "window24", "plan25", "repeat25", "fields26", "anchor27", "quote28", "metric29", "step30"]
+TRIALS = ["pilot21", "signature22", "review23", "window24", "plan25", "repeat25", "fields26", "anchor27", "quote28", "metric29", "step30", "local31"]
 
 
 def trial_folder(key):

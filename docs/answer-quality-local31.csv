@@ -1,0 +1,41 @@
+case_id,group,status,point1,point2,conclusion,cited,unsupported,strict,kind,answer_sha256,reason
+H01,seen,completed,1,1,1,1,0,1,通过,daf536a00ed8811957956f12e26a9abd0f48e8b83cbcadff7763e718540b9f1f,默认队列在范围内且发现 quorum 时禁用全局 QoS。
+H02,seen,completed,1,1,1,1,0,1,通过,acf0dc2f7272329a233a4c67749dfc6bedb3a278d2e865104cf98a0dc87a556c,函数标识与调用次数均明确。
+H03,seen,completed,1,1,1,1,0,1,通过,bfc6871ff1e20b0323d044960fe1210bb4e9dfe1d691b2480cb18c4d23da3d20,主机名与斜杠的意义明确。
+H04,gap,partial,1,1,1,,0,1,通过,c2dfe2c4b2d31c535406ed346d1230fcefbb3abb8a3909dd872791ef64a03bac,按昨日窗口逐设备判别不同告警类型并去重，缺失单列。
+H05,seen,completed,1,1,1,1,0,1,通过,dcfa84313dee4ac3f878d877fba419d3e9a96e533bdee46d714935ba579d2cdd,控制命令交换机与名称正确。
+H06,seen,completed,1,1,1,1,0,1,通过,cfa59dc587810834f360c593dc49d85a276b6706954e3f3355e6ef3aae3790ae,两类冲突及取消原因均正确。
+H07,seen,completed,1,1,1,1,0,1,通过,e4f3d1d0b0dcc3807c92f7da9a6682049728caf7bc183f9970aa7a3298843633,Chord 用途和配置来源正确。
+H08,seen,completed,1,1,1,1,0,1,通过,de232a78151069153e6759556ae84e41e60e7bbe260bdee0ba4109e2756a3eb6,ECDH 用途和不必相同正确。
+H09,gap,partial,1,1,1,,0,1,通过,8629549fb78a42a396b74be140972b486da2a68d51bde78970c2df7a77182339,按节点及网卡核实速率或由计数差计算，检查异常、覆盖、重置、回绕，逐组取峰值。
+H10,seen,completed,1,1,1,1,0,1,通过,1fde9cdd94fe0478d3a6f3df39a30365ebc49fc89b9e73693ca650ef00eb65cc,默认及所有任务的发送事件正确。
+H11,seen,completed,1,1,1,1,0,1,通过,c556605135396a6d38e43de9040cd658c5774f542c3798b4394099852cc2058e,操作数与每次大小准确。
+H12,seen,completed,1,1,1,1,0,1,通过,87c5b6cc268b7ad4d4cdf37825495b954412baf2214d8a8bfb526b3267ba0be1,绝对路径、文件用途和互斥关系正确。
+H13,seen,completed,1,1,1,1,0,1,通过,fbe5234f506af91a507c47dc7f0052dc8972b1d892ac49afd74a62b2b9389d1a,原文说明套接字扩展名，优先顺序正确。
+H14,gap,partial,1,0,1,,0,0,发布删句,e7f01279378891072c385958197dac75858a00f676bae5dc2648ffa5ee05b381,数据和去重采集要求明确，按包裹标识计数的步骤未发布。
+H15,seen,completed,1,1,1,1,0,1,通过,0c41dd07cd043337c83537111858cc6e90c3f78ef1b2ea7227ba89d366e06294,容器名及基础路径正确。
+H16,seen,completed,1,1,1,1,0,1,通过,b7dddfb09d00cbdc1486c9715fdf530dbb52f9a0cd2c7c64afdf06328c376740,两种安排原因正确。
+H17,seen,completed,1,1,1,1,0,1,通过,d197cdb57ea5b3f6576245d4478aef7da38382ea40a4feb36eecd6d4ef43f66a,秒与 Delete 动作正确。
+H18,seen,completed,1,1,1,1,0,1,通过,a936ff8ff9d3b87d1ddc29fcb95ba0e561852fa1f9fd36937cecbd2d4a9ee237,最后报告的位置及源端发送进程准确。
+H19,gap,partial,1,1,1,,0,1,通过,7b97cb181f61dbeb25f6a059b207108d93664e2043c9d3365d7e2f5a1fc98856,按会话配对接收与人工回复时间，筛出超时和观察满半小时仍无回复的情况。
+H20,seen,completed,1,1,1,1,0,1,通过,7f2fc560c57714db0719ee353bf889c530d209b8f898c814aab5dd175c27067a,数据库和集合名准确。
+H21,seen,completed,1,1,1,1,0,1,通过,60100cb12932c07c2f0d62f6125d7a197a0bd257081d7065170f932c298f068f,按字节计的读写与扩展及 block_size 依据完整。
+H22,seen,completed,1,1,1,1,0,1,通过,9c3e13073c14ccd03ca30722b7a0690124fbe39dc116c351593c4c57bd031673,默认启用和启动阶段不可用条件正确。
+H23,seen,completed,1,1,1,1,0,1,通过,03d295d0c6854a3222c3c721f4810186e47ae157f17c0d52fd0f25d9cb119ff4,CA 文件用途及默认不验证准确。
+H24,gap,partial,1,0,1,,0,0,口径混淆,777276fa2e384ed738ede1f871a7a4be2fc80f139a1b8b4f308d0cc3eec4054d,拒绝直接给比例，分子明确，但同时筛掉非拒绝记录，分母未明确为全部上月提交单。
+H25,seen,completed,1,1,1,1,0,1,通过,aeca680afc195c488cc5805ea531a6f34380feaf36f9e0a0607c27e2d02f20ce,客户端缓存及默认状态准确。
+H26,seen,completed,1,1,1,1,0,1,通过,14f2d571d5c532cdee6c08523b1ce716a5a4da4919db9c030fe5d31f7a3bf107,类型和并行进程均有依据。
+H27,seen,completed,1,1,1,1,0,1,通过,c5328075f44507cee5232a9fa75e252fde44d535084e95e955d80858f6f16608,自建端点与默认值正确。
+H28,seen,completed,1,1,1,1,0,1,通过,f1c7c41a6ca78b8e8d2427e9a8b4cade7c03ca291abe1263e3484fc2a5726785,帮助与版本及退出正确。
+H29,gap,partial,1,1,1,,0,1,通过,beed94aebfbcbe09d284e22f2ac3c3211066c62dbfd7bf4ba14f6aad0162d2d1,按批次与请求标识配对发送至首次响应，使用严格大于并处理缺配对。
+H30,seen,completed,1,1,1,1,0,1,通过,822cca9514162016c3d845f4598fc7da934f807d48346fda6832ff78acf59790,消费者类用途和完整默认类名正确。
+H31,seen,completed,1,1,1,1,0,1,通过,147f9469cd41c67123b785ccc418de814336c159d0c84439047be519ac91deee,流式发送进行中事务及解码输出插件准确。
+H32,seen,completed,1,1,1,1,0,1,通过,0991e8c0864f4fb05fb8dbdabf0058188af542ee2727a10c70d49b9e5f00a5be,基础休眠时间和数值正确。
+H33,seen,completed,1,1,1,1,0,1,通过,6c068337b80859e3fe5d8d012cd8ed51e94ae530c1ad8855f66101f977627610,最后收到的备机回复的发送时间准确。
+H34,gap,partial,1,0,1,,0,0,发布删句,72c2ad3f354410586fe90578209f41ed6132c863dff79c915a71bf372460afaa,按门店以成功笔数求均值的步骤被过滤。
+H35,seen,completed,1,1,1,1,0,1,通过,d17bc149695ce34f0e8514c1053f3610741c3cac08075670a6ce0c1edc22fc38,默认一致性和强弱顺序准确。
+H36,seen,completed,1,1,1,1,0,1,通过,e44afdbe0d75bcfd369944e87d1cb1278dc1a309672ec977f9cf78df24740c2f,重置时间及带时区类型准确。
+H37,seen,completed,1,1,1,1,0,1,通过,6e52de10123ab3f9e43f0cb63df71a99c7ba04f7eea03a2e4b9816d2f66b2cba,附加引擎选项和空映射正确。
+H38,seen,completed,1,1,1,1,0,1,通过,2b4b1ae93cb5281b20c5fdbc8fe4d7bba1f5e42c368aeb5daa0803b9b6c155a7,两项对行数的定义准确。
+H39,gap,partial,1,0,1,,0,0,口径混淆,74e706311aee679254c06ec9796ca8c91a66b117e4747d3f41a56ae8a70dcf18,明确无法推断，未按实例运行区间计算并发及峰值时刻。
+H40,seen,completed,1,1,1,1,0,1,通过,f06b9d97e5d0d49c8a5f4ed04ee34003faaadee27dda5f1761ea4b2413ffc3bf,桶名和 AWS 区域均正确。

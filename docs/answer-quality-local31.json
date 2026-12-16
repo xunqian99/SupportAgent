@@ -1,0 +1,850 @@
+{
+  "reviewer_kind": "AI",
+  "human_reviewed": false,
+  "formal_quality_evaluation": false,
+  "ai_written": true,
+  "provider_judge": false,
+  "production_default_unchanged": true,
+  "implementation": "24163f0a30a7fbf87752a4e6bd5dbdf24e8c7228",
+  "plan_commit": "8a043517c378a333562de8f52de037dd809c741b",
+  "question_design_commit": "24163f0a30a7fbf87752a4e6bd5dbdf24e8c7228",
+  "renderer": "support-grounded-v31",
+  "protocol": "docs/ANSWER_QUALITY_PLAN.md",
+  "holdout_manifest": "docs/answer-quality-local31-holdout.json",
+  "answers": {
+    "H01.json": "0400653bab8ea9158d26a2d360a243d55149d2d0f19c1e96e6ae309de7344ebe",
+    "H02.json": "86ec75915c6b15f288794aafa2f23d1437ff6ad37dca83a69546f8445fe47840",
+    "H03.json": "4ec5d83d62e87fbb9ce3062b76bd12fc0e71c9b6079d42fd908ea72e4ece4f9a",
+    "H04.json": "e066b179193d1627c99a847dc5cd3ca1d57edbd60ac547f76f1e9bc1fe10d715",
+    "H05.json": "57d64e00065d4f161dc945539381d0d5d1f88ecbc16858b50425a4c5847c206b",
+    "H06.json": "d3e505868629fe6c6d1fd27c8b86790ff7ba34c9fb4c2fbb21559ea94a729894",
+    "H07.json": "72da90fe69b366e8ff16da22250cf6863b090fbe2f62f601d7d8fd5bfe94dd98",
+    "H08.json": "d88ce626d5a0aae8708b30545f3bfec57ff2078d5960add24e88fdd33c5be4fc",
+    "H09.json": "f9e024af2cca0b9d79e5f1c3dffa96bf6935acc21a9acb7bbc4e198ac48fa976",
+    "H10.json": "02e6a681fff520bf825ba0e0b33cf6a593ca1e61421b75ec37406c39002738a0",
+    "H11.json": "52a1e6fd28984143d651ccdcc9bbb993afc109cc2420eeb9e5c7c7654c18169b",
+    "H12.json": "2e0ede11623c7e633885935c12cc5842579b67eacfbea4f3721314e6a969bfc0",
+    "H13.json": "abc77d9d36cc3df9b0c81c3e10619cb5a535d1e8b9bd7fef0104973473c9bc6a",
+    "H14.json": "12b7473ef5efa7ef67c5cc6dce747d27a074a9f7ca2367bdeddf2d26b8079867",
+    "H15.json": "33b16bf553cbd5337555cf5ebeef1206932a900500485a89ffdc22e3c001f859",
+    "H16.json": "f7710872e1e08d1643740979739e5f1a31051dfb8a2eeafa5ded4777b645bf2a",
+    "H17.json": "08e8aabc6947376235f9e13ade892f93c5af42f7a547fcc08aa360046dcb2299",
+    "H18.json": "efe5752105419187f2be361746e39aa150538ff37b0418b3b46cf57dfad456ba",
+    "H19.json": "80c54e6356b34a16c975c1aab86631099433556fc6b4424691a5b0976c56c806",
+    "H20.json": "37b435e92d3d85311d167b3278f25f9cfd1d16ca8b47c37878d823b051150b60",
+    "H21.json": "7f585b50f411f7a314d2ca50dc8980dc31990fca06fc33f777d3df29fbe075d1",
+    "H22.json": "4bd481d46f2295ca0d06888f525e76bc6765599abc014959178e43bd45dfeb9d",
+    "H23.json": "d410707d6163ccf9784454b54d4044a78d550e6a138e60a5baae3d26cf2b521c",
+    "H24.json": "b8f76cca51699dbbfbf77c0c1b5a8000c48181f1ef90bbf60d30b64ffeac8936",
+    "H25.json": "5fa03a56727d4adb307543807ce0a3ce669ded5a3a11d477532f0b1b6f546b85",
+    "H26.json": "0eb36e9e1f172c3f18dc7b5c47ef8867ed6df7a4a13bc93e3bf5488bfdb62429",
+    "H27.json": "6c1745c4c60bbf125eacef978209c61ceb2025142623fff2a8c6e9835f0cdf82",
+    "H28.json": "ccb7ed5f2ae22cde0c1f4c77e7bccd0d64ca234737e767d22026b7c97ed49fdf",
+    "H29.json": "e0db3b7f7a38677c869736bdddf6d24092f244fcdf8bc6e0903ec571e044892c",
+    "H30.json": "c70c645229e0bcee3e5f389284e13a20d33972d77f95bb1fb17a037e469126d5",
+    "H31.json": "75275a4a810d368949e61457e3e4605b240259c5d9adb4957b5357f52b64d2a7",
+    "H32.json": "85a5f2b715c8f9ffd23ef6f1bca7519dd03587c7d1a1cc28a2f0fe592356e744",
+    "H33.json": "0809ba70ad8583cc9a277302e1f7cb28272272ee447ebfeff208079f835b2dd8",
+    "H34.json": "8eef6335fd0bffab64493e51867914f8a84160caf34ebe6a475f6b488dcb299a",
+    "H35.json": "babec1fe7d24f4a9e00f50097aedffb69b9c20697f2c665446407d89cfe8992e",
+    "H36.json": "c03719f5872fe68c384758bffdc398087a191e31890cff2667524588e0afb039",
+    "H37.json": "07ab1ffad8c5e12ff2d0507cacd2763ea86349f26b29b98434ebf5b76a306a27",
+    "H38.json": "8458966cfa88e3631380ccdc50f23eb04c4aace04d7361d470b9fce4847d118f",
+    "H39.json": "d4ebc221b4ac667c581551b963b98543801a263977b669ab749bd107dda3695d",
+    "H40.json": "3b0c3604a0de96d7f793674bce19c5164ccd31e97553e5e16789cf07557ce0ed"
+  },
+  "scores_lf_sha256": "c4bf564fe939ee73c6c223fbed4f9b0c716b36b9d82fe717ea61e0c5f1a39fe6",
+  "audit": "f40cc97562401a6bdb755c0ffc2f4926bf5d4c53dbeb2f76bcd2440c3b5db511",
+  "model": "qwen4-max",
+  "attempts_per_case": 1,
+  "threshold_met": false,
+  "totals": {
+    "n": 40,
+    "strict": 36,
+    "points": 76,
+    "conclusion": 40,
+    "cited": 32,
+    "unsupported": 0,
+    "wilson95": [
+      0.7695,
+      0.9604
+    ]
+  },
+  "groups": {
+    "seen": {
+      "n": 32,
+      "strict": 32,
+      "points": 64,
+      "conclusion": 32,
+      "cited": 32,
+      "unsupported": 0,
+      "wilson95": [
+        0.8928,
+        1.0
+      ]
+    },
+    "unseen": {
+      "n": 0,
+      "strict": 0,
+      "points": 0,
+      "conclusion": 0,
+      "cited": 0,
+      "unsupported": 0,
+      "wilson95": null
+    },
+    "gap": {
+      "n": 8,
+      "strict": 4,
+      "points": 12,
+      "conclusion": 8,
+      "cited": 0,
+      "unsupported": 0,
+      "wilson95": [
+        0.2152,
+        0.7848
+      ]
+    }
+  },
+  "budget_yuan": 10.0,
+  "ledger": "cc4e3b64aba9850f7534a6abd3778bc796a70941fe959fbf8dec0c07dc163791",
+  "previous_yuan": 56.968462,
+  "cumulative_yuan": 60.955683,
+  "cumulative_budget_yuan": 100,
+  "plan": "b41922655f609124049e4d4e51d154bebd8b9b5166e9fdc752e7324e88e5c3a4",
+  "freeze": "d9983dbeb00d50bac02061ba1e53719cff26f8875404a6155b45d02d1b8c7a97",
+  "usage": {
+    "embedding": 106,
+    "embedding_tokens": 838,
+    "rerank": 106,
+    "rerank_tokens": 630644,
+    "chat": 46,
+    "input_tokens": 322790,
+    "output_tokens": 14786,
+    "chat_stream": 40,
+    "citations": 56
+  },
+  "requests": 298,
+  "estimated_yuan": 3.987221,
+  "rows": [
+    {
+      "case_id": "H01",
+      "group": "seen",
+      "old_overlap": [
+        243,
+        243
+      ],
+      "delivered": [
+        243,
+        243
+      ],
+      "cited": [
+        170,
+        243
+      ],
+      "status": "completed",
+      "answer_sha256": "daf536a00ed8811957956f12e26a9abd0f48e8b83cbcadff7763e718540b9f1f"
+    },
+    {
+      "case_id": "H02",
+      "group": "seen",
+      "old_overlap": [
+        178,
+        178
+      ],
+      "delivered": [
+        178,
+        178
+      ],
+      "cited": [
+        86,
+        178
+      ],
+      "status": "completed",
+      "answer_sha256": "acf0dc2f7272329a233a4c67749dfc6bedb3a278d2e865104cf98a0dc87a556c"
+    },
+    {
+      "case_id": "H03",
+      "group": "seen",
+      "old_overlap": [
+        173,
+        173
+      ],
+      "delivered": [
+        173,
+        173
+      ],
+      "cited": [
+        173,
+        173
+      ],
+      "status": "completed",
+      "answer_sha256": "bfc6871ff1e20b0323d044960fe1210bb4e9dfe1d691b2480cb18c4d23da3d20"
+    },
+    {
+      "case_id": "H04",
+      "group": "gap",
+      "old_overlap": [
+        0,
+        0
+      ],
+      "delivered": [
+        0,
+        0
+      ],
+      "cited": [
+        0,
+        0
+      ],
+      "status": "partial",
+      "answer_sha256": "c2dfe2c4b2d31c535406ed346d1230fcefbb3abb8a3909dd872791ef64a03bac"
+    },
+    {
+      "case_id": "H05",
+      "group": "seen",
+      "old_overlap": [
+        78,
+        78
+      ],
+      "delivered": [
+        78,
+        78
+      ],
+      "cited": [
+        78,
+        78
+      ],
+      "status": "completed",
+      "answer_sha256": "dcfa84313dee4ac3f878d877fba419d3e9a96e533bdee46d714935ba579d2cdd"
+    },
+    {
+      "case_id": "H06",
+      "group": "seen",
+      "old_overlap": [
+        272,
+        272
+      ],
+      "delivered": [
+        272,
+        272
+      ],
+      "cited": [
+        272,
+        272
+      ],
+      "status": "completed",
+      "answer_sha256": "cfa59dc587810834f360c593dc49d85a276b6706954e3f3355e6ef3aae3790ae"
+    },
+    {
+      "case_id": "H07",
+      "group": "seen",
+      "old_overlap": [
+        170,
+        170
+      ],
+      "delivered": [
+        170,
+        170
+      ],
+      "cited": [
+        170,
+        170
+      ],
+      "status": "completed",
+      "answer_sha256": "e4f3d1d0b0dcc3807c92f7da9a6682049728caf7bc183f9970aa7a3298843633"
+    },
+    {
+      "case_id": "H08",
+      "group": "seen",
+      "old_overlap": [
+        226,
+        226
+      ],
+      "delivered": [
+        226,
+        226
+      ],
+      "cited": [
+        224,
+        226
+      ],
+      "status": "completed",
+      "answer_sha256": "de232a78151069153e6759556ae84e41e60e7bbe260bdee0ba4109e2756a3eb6"
+    },
+    {
+      "case_id": "H09",
+      "group": "gap",
+      "old_overlap": [
+        0,
+        0
+      ],
+      "delivered": [
+        0,
+        0
+      ],
+      "cited": [
+        0,
+        0
+      ],
+      "status": "partial",
+      "answer_sha256": "8629549fb78a42a396b74be140972b486da2a68d51bde78970c2df7a77182339"
+    },
+    {
+      "case_id": "H10",
+      "group": "seen",
+      "old_overlap": [
+        196,
+        196
+      ],
+      "delivered": [
+        196,
+        196
+      ],
+      "cited": [
+        196,
+        196
+      ],
+      "status": "completed",
+      "answer_sha256": "1fde9cdd94fe0478d3a6f3df39a30365ebc49fc89b9e73693ca650ef00eb65cc"
+    },
+    {
+      "case_id": "H11",
+      "group": "seen",
+      "old_overlap": [
+        162,
+        162
+      ],
+      "delivered": [
+        162,
+        162
+      ],
+      "cited": [
+        162,
+        162
+      ],
+      "status": "completed",
+      "answer_sha256": "c556605135396a6d38e43de9040cd658c5774f542c3798b4394099852cc2058e"
+    },
+    {
+      "case_id": "H12",
+      "group": "seen",
+      "old_overlap": [
+        201,
+        201
+      ],
+      "delivered": [
+        201,
+        201
+      ],
+      "cited": [
+        201,
+        201
+      ],
+      "status": "completed",
+      "answer_sha256": "87c5b6cc268b7ad4d4cdf37825495b954412baf2214d8a8bfb526b3267ba0be1"
+    },
+    {
+      "case_id": "H13",
+      "group": "seen",
+      "old_overlap": [
+        209,
+        209
+      ],
+      "delivered": [
+        209,
+        209
+      ],
+      "cited": [
+        194,
+        209
+      ],
+      "status": "completed",
+      "answer_sha256": "fbe5234f506af91a507c47dc7f0052dc8972b1d892ac49afd74a62b2b9389d1a"
+    },
+    {
+      "case_id": "H14",
+      "group": "gap",
+      "old_overlap": [
+        0,
+        0
+      ],
+      "delivered": [
+        0,
+        0
+      ],
+      "cited": [
+        0,
+        0
+      ],
+      "status": "partial",
+      "answer_sha256": "e7f01279378891072c385958197dac75858a00f676bae5dc2648ffa5ee05b381"
+    },
+    {
+      "case_id": "H15",
+      "group": "seen",
+      "old_overlap": [
+        248,
+        248
+      ],
+      "delivered": [
+        248,
+        248
+      ],
+      "cited": [
+        207,
+        248
+      ],
+      "status": "completed",
+      "answer_sha256": "0c41dd07cd043337c83537111858cc6e90c3f78ef1b2ea7227ba89d366e06294"
+    },
+    {
+      "case_id": "H16",
+      "group": "seen",
+      "old_overlap": [
+        115,
+        115
+      ],
+      "delivered": [
+        115,
+        115
+      ],
+      "cited": [
+        115,
+        115
+      ],
+      "status": "completed",
+      "answer_sha256": "b7dddfb09d00cbdc1486c9715fdf530dbb52f9a0cd2c7c64afdf06328c376740"
+    },
+    {
+      "case_id": "H17",
+      "group": "seen",
+      "old_overlap": [
+        154,
+        154
+      ],
+      "delivered": [
+        154,
+        154
+      ],
+      "cited": [
+        154,
+        154
+      ],
+      "status": "completed",
+      "answer_sha256": "d197cdb57ea5b3f6576245d4478aef7da38382ea40a4feb36eecd6d4ef43f66a"
+    },
+    {
+      "case_id": "H18",
+      "group": "seen",
+      "old_overlap": [
+        108,
+        108
+      ],
+      "delivered": [
+        108,
+        108
+      ],
+      "cited": [
+        108,
+        108
+      ],
+      "status": "completed",
+      "answer_sha256": "a936ff8ff9d3b87d1ddc29fcb95ba0e561852fa1f9fd36937cecbd2d4a9ee237"
+    },
+    {
+      "case_id": "H19",
+      "group": "gap",
+      "old_overlap": [
+        0,
+        0
+      ],
+      "delivered": [
+        0,
+        0
+      ],
+      "cited": [
+        0,
+        0
+      ],
+      "status": "partial",
+      "answer_sha256": "7b97cb181f61dbeb25f6a059b207108d93664e2043c9d3365d7e2f5a1fc98856"
+    },
+    {
+      "case_id": "H20",
+      "group": "seen",
+      "old_overlap": [
+        214,
+        216
+      ],
+      "delivered": [
+        214,
+        216
+      ],
+      "cited": [
+        214,
+        216
+      ],
+      "status": "completed",
+      "answer_sha256": "7f2fc560c57714db0719ee353bf889c530d209b8f898c814aab5dd175c27067a"
+    },
+    {
+      "case_id": "H21",
+      "group": "seen",
+      "old_overlap": [
+        213,
+        223
+      ],
+      "delivered": [
+        223,
+        223
+      ],
+      "cited": [
+        223,
+        223
+      ],
+      "status": "completed",
+      "answer_sha256": "60100cb12932c07c2f0d62f6125d7a197a0bd257081d7065170f932c298f068f"
+    },
+    {
+      "case_id": "H22",
+      "group": "seen",
+      "old_overlap": [
+        161,
+        161
+      ],
+      "delivered": [
+        161,
+        161
+      ],
+      "cited": [
+        161,
+        161
+      ],
+      "status": "completed",
+      "answer_sha256": "9c3e13073c14ccd03ca30722b7a0690124fbe39dc116c351593c4c57bd031673"
+    },
+    {
+      "case_id": "H23",
+      "group": "seen",
+      "old_overlap": [
+        361,
+        361
+      ],
+      "delivered": [
+        361,
+        361
+      ],
+      "cited": [
+        331,
+        361
+      ],
+      "status": "completed",
+      "answer_sha256": "03d295d0c6854a3222c3c721f4810186e47ae157f17c0d52fd0f25d9cb119ff4"
+    },
+    {
+      "case_id": "H24",
+      "group": "gap",
+      "old_overlap": [
+        0,
+        0
+      ],
+      "delivered": [
+        0,
+        0
+      ],
+      "cited": [
+        0,
+        0
+      ],
+      "status": "partial",
+      "answer_sha256": "777276fa2e384ed738ede1f871a7a4be2fc80f139a1b8b4f308d0cc3eec4054d"
+    },
+    {
+      "case_id": "H25",
+      "group": "seen",
+      "old_overlap": [
+        85,
+        85
+      ],
+      "delivered": [
+        85,
+        85
+      ],
+      "cited": [
+        85,
+        85
+      ],
+      "status": "completed",
+      "answer_sha256": "aeca680afc195c488cc5805ea531a6f34380feaf36f9e0a0607c27e2d02f20ce"
+    },
+    {
+      "case_id": "H26",
+      "group": "seen",
+      "old_overlap": [
+        179,
+        179
+      ],
+      "delivered": [
+        179,
+        179
+      ],
+      "cited": [
+        179,
+        179
+      ],
+      "status": "completed",
+      "answer_sha256": "14f2d571d5c532cdee6c08523b1ce716a5a4da4919db9c030fe5d31f7a3bf107"
+    },
+    {
+      "case_id": "H27",
+      "group": "seen",
+      "old_overlap": [
+        124,
+        124
+      ],
+      "delivered": [
+        124,
+        124
+      ],
+      "cited": [
+        124,
+        124
+      ],
+      "status": "completed",
+      "answer_sha256": "c5328075f44507cee5232a9fa75e252fde44d535084e95e955d80858f6f16608"
+    },
+    {
+      "case_id": "H28",
+      "group": "seen",
+      "old_overlap": [
+        133,
+        133
+      ],
+      "delivered": [
+        133,
+        133
+      ],
+      "cited": [
+        133,
+        133
+      ],
+      "status": "completed",
+      "answer_sha256": "f1c7c41a6ca78b8e8d2427e9a8b4cade7c03ca291abe1263e3484fc2a5726785"
+    },
+    {
+      "case_id": "H29",
+      "group": "gap",
+      "old_overlap": [
+        0,
+        0
+      ],
+      "delivered": [
+        0,
+        0
+      ],
+      "cited": [
+        0,
+        0
+      ],
+      "status": "partial",
+      "answer_sha256": "beed94aebfbcbe09d284e22f2ac3c3211066c62dbfd7bf4ba14f6aad0162d2d1"
+    },
+    {
+      "case_id": "H30",
+      "group": "seen",
+      "old_overlap": [
+        111,
+        111
+      ],
+      "delivered": [
+        111,
+        111
+      ],
+      "cited": [
+        111,
+        111
+      ],
+      "status": "completed",
+      "answer_sha256": "822cca9514162016c3d845f4598fc7da934f807d48346fda6832ff78acf59790"
+    },
+    {
+      "case_id": "H31",
+      "group": "seen",
+      "old_overlap": [
+        170,
+        170
+      ],
+      "delivered": [
+        170,
+        170
+      ],
+      "cited": [
+        170,
+        170
+      ],
+      "status": "completed",
+      "answer_sha256": "147f9469cd41c67123b785ccc418de814336c159d0c84439047be519ac91deee"
+    },
+    {
+      "case_id": "H32",
+      "group": "seen",
+      "old_overlap": [
+        142,
+        142
+      ],
+      "delivered": [
+        142,
+        142
+      ],
+      "cited": [
+        142,
+        142
+      ],
+      "status": "completed",
+      "answer_sha256": "0991e8c0864f4fb05fb8dbdabf0058188af542ee2727a10c70d49b9e5f00a5be"
+    },
+    {
+      "case_id": "H33",
+      "group": "seen",
+      "old_overlap": [
+        96,
+        96
+      ],
+      "delivered": [
+        96,
+        96
+      ],
+      "cited": [
+        96,
+        96
+      ],
+      "status": "completed",
+      "answer_sha256": "6c068337b80859e3fe5d8d012cd8ed51e94ae530c1ad8855f66101f977627610"
+    },
+    {
+      "case_id": "H34",
+      "group": "gap",
+      "old_overlap": [
+        0,
+        0
+      ],
+      "delivered": [
+        0,
+        0
+      ],
+      "cited": [
+        0,
+        0
+      ],
+      "status": "partial",
+      "answer_sha256": "72c2ad3f354410586fe90578209f41ed6132c863dff79c915a71bf372460afaa"
+    },
+    {
+      "case_id": "H35",
+      "group": "seen",
+      "old_overlap": [
+        246,
+        246
+      ],
+      "delivered": [
+        246,
+        246
+      ],
+      "cited": [
+        246,
+        246
+      ],
+      "status": "completed",
+      "answer_sha256": "d17bc149695ce34f0e8514c1053f3610741c3cac08075670a6ce0c1edc22fc38"
+    },
+    {
+      "case_id": "H36",
+      "group": "seen",
+      "old_overlap": [
+        83,
+        83
+      ],
+      "delivered": [
+        83,
+        83
+      ],
+      "cited": [
+        83,
+        83
+      ],
+      "status": "completed",
+      "answer_sha256": "e44afdbe0d75bcfd369944e87d1cb1278dc1a309672ec977f9cf78df24740c2f"
+    },
+    {
+      "case_id": "H37",
+      "group": "seen",
+      "old_overlap": [
+        162,
+        162
+      ],
+      "delivered": [
+        162,
+        162
+      ],
+      "cited": [
+        162,
+        162
+      ],
+      "status": "completed",
+      "answer_sha256": "6e52de10123ab3f9e43f0cb63df71a99c7ba04f7eea03a2e4b9816d2f66b2cba"
+    },
+    {
+      "case_id": "H38",
+      "group": "seen",
+      "old_overlap": [
+        141,
+        141
+      ],
+      "delivered": [
+        141,
+        141
+      ],
+      "cited": [
+        140,
+        141
+      ],
+      "status": "completed",
+      "answer_sha256": "2b4b1ae93cb5281b20c5fdbc8fe4d7bba1f5e42c368aeb5daa0803b9b6c155a7"
+    },
+    {
+      "case_id": "H39",
+      "group": "gap",
+      "old_overlap": [
+        0,
+        0
+      ],
+      "delivered": [
+        0,
+        0
+      ],
+      "cited": [
+        0,
+        0
+      ],
+      "status": "partial",
+      "answer_sha256": "74e706311aee679254c06ec9796ca8c91a66b117e4747d3f41a56ae8a70dcf18"
+    },
+    {
+      "case_id": "H40",
+      "group": "seen",
+      "old_overlap": [
+        95,
+        95
+      ],
+      "delivered": [
+        95,
+        95
+      ],
+      "cited": [
+        95,
+        95
+      ],
+      "status": "completed",
+      "answer_sha256": "f06b9d97e5d0d49c8a5f4ed04ee34003faaadee27dda5f1761ea4b2413ffc3bf"
+    }
+  ]
+}
