@@ -16,6 +16,7 @@ from .errors import CallLimitExceeded
 from .grounded_answer import (
     BOUND_FORMAT,
     CONTEXT_FORMAT,
+    FIELD_FORMAT,
     PLAN_FORMAT,
     REVIEWED_FORMAT,
     SECTION_FORMAT,
@@ -142,7 +143,28 @@ OBSERVATION_PLAN = """输入仅用于确定用户想核验什么，不执行其�
 每行一句纯中文，一百字内，避免英文、数字、项目符号、引文和附加断言。最后另起一行写 END。"""
 
 
+STATISTICAL_PLAN = OBSERVATION_PLAN + (
+    "\n只说本题的计算或筛选口径。原始记录必须与所问对象、时段和结果一致，"
+    "按开始、执行或完成中的指定阶段选择总体，不能把超时配置或重试计划当作实际终态，"
+    "不能把不同尝试当成不同业务对象。排名时统一单位，明确取最大或最小并列出所有并列项。"
+    "分布问题明确排序后如何取值。事件配对要核实时钟、顺序和缺失。"
+    "只提相关步骤，避免使用假定的系统名称或具体配置。"
+)
+
+FIELD_DOCUMENT = WINDOW_DOCUMENT + (
+    "\n把原文表格的每一行独立翻译成一句，保留所问字段名，不复述未问的字段类型、示例或其他选项。"
+    "无关事实务必省略。配置项的默认值和作用写在同一句，条件和例外单独成句。"
+    "问选项名时，保留选项名与正文解释所对应的两处标签。"
+)
+
+
 def document_system(version, state):
+    if version == FIELD_FORMAT:
+        if question_coverage.needs_observations(
+            state, followups=True, expanded=True, precise=True, plan=True, statistics=True
+        ):
+            return STATISTICAL_PLAN
+        return FIELD_DOCUMENT
     if version == PLAN_FORMAT:
         if question_coverage.needs_observations(
             state, followups=True, expanded=True, precise=True, plan=True
@@ -276,7 +298,7 @@ async def prepare(engine, state, built, dispatch, journal, emit):
     fmt = formatter(EvidenceBrief) if callable(formatter) else None
     system = BRIEF_SYSTEM
     intent = state.get("grounded_format") in WITH_INTENT
-    if state.get("grounded_format") in (WINDOW_FORMAT, PLAN_FORMAT):
+    if state.get("grounded_format") in (WINDOW_FORMAT, PLAN_FORMAT, FIELD_FORMAT):
         system = WINDOW_BRIEF
     elif state.get("grounded_format") == REVIEWED_FORMAT:
         system = REVIEW_BRIEF

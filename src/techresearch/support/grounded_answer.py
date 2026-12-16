@@ -54,7 +54,9 @@ SIGNATURE_FORMAT = "support-grounded-v22"
 REVIEWED_FORMAT = "support-grounded-v23"
 WINDOW_FORMAT = "support-grounded-v24"
 PLAN_FORMAT = "support-grounded-v25"
-WITH_WINDOWS = (WINDOW_FORMAT, PLAN_FORMAT)
+FIELD_FORMAT = "support-grounded-v26"
+WITH_PLAN = (PLAN_FORMAT, FIELD_FORMAT)
+WITH_WINDOWS = (WINDOW_FORMAT, *WITH_PLAN)
 WITH_REVIEW = (REVIEWED_FORMAT, *WITH_WINDOWS)
 WITH_SIGNATURES = (SIGNATURE_FORMAT, *WITH_REVIEW)
 WITH_CLAUSES = (CLAUSE_FORMAT, *WITH_SIGNATURES)
@@ -507,7 +509,8 @@ class GroundedAnswer:
             intent=version in WITH_INTENT, bound=version in WITH_BINDING, boundaries=boundaries,
             contextual=version in WITH_CONTEXT, declarations=version in WITH_DECLARATIONS,
             clauses=version in WITH_CLAUSES, signatures=version in WITH_SIGNATURES,
-            reviewed=version in WITH_REVIEW, windows=version in WITH_WINDOWS, plan=version == PLAN_FORMAT,
+            reviewed=version in WITH_REVIEW, windows=version in WITH_WINDOWS, plan=version in WITH_PLAN,
+            field_rows=version == FIELD_FORMAT,
         )
 
     def __init__(self, prompt, catalog, *, sourced=True, scoped=True, observed=True, coverage=True,
@@ -515,7 +518,7 @@ class GroundedAnswer:
                  publish=False, fields=False, claims=False, manual=False, balanced=False, definitions=False,
                  semantic=False, relations=False, sections=False, intent=False, bound=False,
                  contextual=False, declarations=False, clauses=False, signatures=False, reviewed=False,
-                 windows=False, plan=False, boundaries=()):
+                 windows=False, plan=False, field_rows=False, boundaries=()):
         packet = json.loads(prompt)
         self.sourced = sourced
         self.scoped = sourced and scoped
@@ -568,10 +571,11 @@ class GroundedAnswer:
         self.reviewed = self.signatures and reviewed
         self.windows = self.reviewed and windows
         self.plan = self.windows and plan
+        self.field_rows = self.plan and field_rows
         self.confirmed_claims = 0
         self.gap_only = (
             question_coverage.operational_gap(self.question, contextual=contextual, expanded=self.reviewed,
-                                              precise=self.windows, plan=self.plan)
+                                              precise=self.windows, plan=self.plan, statistics=self.field_rows)
             if self.bound and not self.response and not packet.get("confirmed_context")
             and (not contextual or packet.get("limits", {}).get("needs_observations") is True)
             and all(e.get("kind") == "document" for e in catalog)
@@ -961,7 +965,9 @@ class GroundedAnswer:
             if _EXPLANATION.search(check) or not _markers(text).issubset(self.known):
                 return None
             if self.scoped and not answer_scope.advice_in_scope(
-                check if self.publish else text, self.mentioned, coverage=self.coverage, configuration=self.indexed
+                question_coverage.check_terms(check,self.question)
+                if self.field_rows and self.gap_only and key=="CHECK" else check if self.publish else text,
+                self.mentioned, coverage=self.coverage, configuration=self.indexed
             ):
                 return None
             if key == "LIMIT" and _LIMIT.match(text):
@@ -1050,9 +1056,14 @@ class GroundedAnswer:
                 return witnesses
             source = "\n\n".join(s["quote"] for _, s in witnesses)
             item = item[0]
+            if self.field_rows and "默认" in item[2] and re.search(r"未指定|不指定|未设置",item[2]):
+                if re.search(r"\bif (?:this|the) option is not specified\b",source,re.I):
+                    source = "Default: " + source
         elif (isinstance(item, list) and len(item) == 3 and isinstance(item[0], str)
               and type(item[1]) is int and isinstance(item[2], str)):
             table = document_windows.table_default(item, self.entries, self.delivered)
+            if table is None and self.field_rows:
+                table = document_windows.field(item, self.entries, self.delivered, self.hints, self.question)
             if not table:
                 return table
             source, witnesses = table
@@ -1191,7 +1202,8 @@ class GroundedAnswer:
                 self.mentioned.update(answer_scope.names(self.runtime[key]))
                 self.known.update(_markers(self.runtime[key]))
         if key == "CHECK":
-            if self.balanced and self.chinese and not self.diagnostic and self.checks == 1:
+            if (self.balanced and self.chinese and not self.diagnostic and self.checks == 1
+                    and not (self.field_rows and self.gap_only)):
                 extra = self._extra_check("\n".join(sorted(self.emitted)) + "\n" + text)
                 if extra:
                     text = self._render(["CHECK", item[1].rstrip("。") + "，另核对" + extra]) or text

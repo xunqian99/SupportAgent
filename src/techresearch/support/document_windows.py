@@ -114,6 +114,46 @@ def definition(pair, entries, sent, breaks, *, typed=False):
     ]
 
 
+_FIELD = re.compile(
+    r"^(?P<field>[a-z][a-z0-9_]+)\s+(?:bigint|integer|oid|text|numeric|double precision|"
+    r"timestamp with time zone)\s+[A-Z][^\n]*$",
+    re.M,
+)
+
+
+def field(item, entries, sent, brief, question):
+    """Both stages must name the same field on the same delivered row."""
+    key, number, claim = item
+    entry = entries.get(key)
+    if not (span := _verified(entry, sent.get(key), number)):
+        return None
+    citation = entry["citation"]
+    terms = set(_TERM.findall(claim)) & set(_TERM.findall(question))
+    rows = [m for m in _FIELD.finditer(citation["quote"]) if m["field"] in terms]
+    if len(rows) != 1:
+        return None
+    row = rows[0]
+    if not span[0] <= row.start() < row.end() <= span[1]:
+        return None
+    source = row[0]
+    if re.search("手动|人工", claim) and not re.search(r"\bmanual(?:ly)?\b", source, re.I):
+        return False
+    if "自动" in claim and not re.search(r"\bauto\w*", source, re.I):
+        return False
+    if "Number of times" in source and re.search("时长|耗时|时间戳|单位.{0,3}秒", claim):
+        return False
+    if not isinstance(brief, dict) or not any(
+        isinstance(line, str)
+        and f"[{key}.{number}]" in line
+        and row["field"] in _TERM.findall(line)
+        for line in brief.get("facts", [])[:6]
+    ):
+        return None
+    if len(source) > 600:
+        return None
+    return source, [(key, _quote(citation, row.start(), row.end()))]
+
+
 def table_default(item, entries, sent):
     """Return a canonical check string and real witnesses, or False on a row conflict."""
     key, n, statement = item

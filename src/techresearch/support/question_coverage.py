@@ -274,7 +274,12 @@ def assumes_record(text):
     )
 
 
-def operational_gap(question, *, contextual=False, expanded=False, precise=False, plan=False):
+def check_terms(check, question):
+    """A user-named event may describe automation, not a new automatic operation."""
+    return re.sub(r"自动[\u4e00-\u9fff]{2}",lambda m: m[0][2:] if m[0] in question else m[0],check)
+
+
+def operational_gap(question, *, contextual=False, expanded=False, precise=False, plan=False, statistics=False):
     """A question about actual measurements with explicitly missing observations."""
     if precise:
         question = re.sub(r"(?:只|仅)(?:拿到|收到|提供了?|看过|给了?|能看到|参考|依据)", "只有", question)
@@ -299,6 +304,8 @@ def operational_gap(question, *, contextual=False, expanded=False, precise=False
     ):
         return ""
     if plan:
+        if statistics and re.search(r"中位数|百分位|分位数|最[长短慢快大小多高低少]|[多少几]次|总时长",question):
+            return "仅凭现有资料无法确定所问时段的实际结果，还缺少对应的原始记录"
         if re.search(r"哪些|哪[台个批种几家]|清单|名单|编号|排名|列出|谁|几[笔次个]|多少|"
                      r"总数|数量|率|占比|比例|平均|峰值|实际|现场|最长|最短|分位|耗时",question):
             return "仅凭现有资料无法确定所问时段的实际结果，还缺少对应的原始记录"
@@ -346,7 +353,8 @@ def _measurement_only(question, *, followups=False):
     return True
 
 
-def needs_observations(state, *, followups=False, expanded=False, precise=False, plan=False):
+def needs_observations(state, *, followups=False, expanded=False, precise=False, plan=False,
+                       statistics=False):
     """A restrictive answer is appropriate only for a standalone measurement request."""
     question = state["question"]
     if state.get("confirmed_context") or state.get("provided_evidence") is not None:
@@ -366,7 +374,11 @@ def needs_observations(state, *, followups=False, expanded=False, precise=False,
     if plan:
         inquiry = re.sub(r"(?<=[，,。！？!?；;])(?:应该|应|要|具体|又|该)?(?:怎么|如何|怎样)(?:算|计算|统计|筛选|比较)(?:呢)?(?=$|[，,。！？!?；;])", "验证", inquiry)
         inquiry = re.sub(r"需要.{0,5}(?:信息|明细|数据)|哪几个|哪几台|哪家|哪台|哪种", "哪些", inquiry)
-    if not operational_gap(question, contextual=True, expanded=expanded, precise=precise, plan=plan) or not _measurement_only(
+    if statistics:
+        inquiry = inquiry.replace("申请", "申办")
+        inquiry = re.sub(r"(?:中位数|百分位|分位数|最长|最短|最多|最少)", "多少", inquiry)
+    if not operational_gap(question, contextual=True, expanded=expanded, precise=precise,
+                           plan=plan, statistics=statistics) or not _measurement_only(
         inquiry, followups=followups
     ):
         return False
