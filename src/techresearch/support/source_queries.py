@@ -125,6 +125,36 @@ def build_request(state, counter, formatter):
 _TECHNICAL = re.compile(r"(?<![\w-])[A-Za-z][a-zA-Z0-9]{1,31}(?:[_-][a-zA-Z0-9]{1,31})+(?![\w-])", re.ASCII)
 
 
+_LOOKUP = re.compile(r"(?<![\w-])(?:--[a-z][a-z0-9-]{2,50}|[a-z][a-z0-9]*(?:_[a-z0-9]+)+)(?![\w-])",re.ASCII)
+
+
+def local_queries(state, titles=()):
+    """Use only explicitly named public identifiers, within the existing catalog budget."""
+    q = state["question"]
+    if (not standalone(state) or len(q)>180 or re.search(
+        r"实际|实测|现场|昨[天日]|当前|生产环境|异常|日志|为什么|诊断|排查|密码|令牌|"
+        r"凭证|秘钥|密钥|[=:：/\\]|secret|password|token|credential|private|api_key|access_key", q,re.I
+    )):
+        return []
+    if not re.search(r"什么|哪些|是否|如何|作用|意思|含义|默认|代表|分别|返回|多少|设置|选项|类型|怎么|区别|统计|哪种|哪个|对应", q):
+        return []
+    names=list(dict.fromkeys(_LOOKUP.findall(q)))
+    if not 1 <= len(names) <= 3 or any(len(k)>64 or _PRIVATE.search(k) for k in names):
+        return []
+    # A product present both in the question and in the user's catalog disambiguates
+    # short names. Never forward the free-text question or arbitrary argument values.
+    words = re.compile(r"(?<![\w-])[A-Za-z][A-Za-z0-9-]{3,31}(?![\w-])", re.ASCII)
+    public = {word.casefold() for title in titles for word in words.findall(public_title(title))}
+    products = {word for word in words.findall(q) if word.casefold() in public}
+    if len(products) != 1:
+        return []
+    product = products.pop()
+    queries = [*names, product + " " + " ".join(names)]
+    if len(names) == 1:
+        queries.append(names[0] + (" default" if "默认" in q else " description"))
+    return list(dict.fromkeys(query for query in queries if len(query) <= 150))
+
+
 def uncovered_term(state, queries):
     """Reuse a planned query slot for a named field absent from previous results."""
     planned = {s.casefold() for q in validated_queries(queries) for s in _TECHNICAL.findall(q)}

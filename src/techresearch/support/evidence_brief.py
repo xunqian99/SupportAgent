@@ -18,6 +18,7 @@ from .grounded_answer import (
     BOUND_FORMAT,
     CONTEXT_FORMAT,
     FIELD_FORMAT,
+    LOCAL_FORMAT,
     METRIC_FORMAT,
     PLAN_FORMAT,
     QUOTE_FORMAT,
@@ -202,10 +203,10 @@ STEP_PLAN = """用户问现场统计，但没有提供足够的实测数据。�
 
 
 def document_system(version, state):
-    if version == STEP_FORMAT:
+    if version in (STEP_FORMAT,LOCAL_FORMAT):
         if question_coverage.needs_observations(
             state, followups=True, expanded=True, precise=True, plan=True, statistics=True,
-            groups=True, outcomes=True, metrics=True, steps=True,
+            groups=True, outcomes=True, metrics=True, steps=True, totals=version==LOCAL_FORMAT,
         ):
             return STEP_PLAN
         return QUOTE_DOCUMENT
@@ -368,7 +369,7 @@ async def prepare(engine, state, built, dispatch, journal, emit):
     fmt = formatter(EvidenceBrief) if callable(formatter) else None
     system = BRIEF_SYSTEM
     intent = state.get("grounded_format") in WITH_INTENT
-    if state.get("grounded_format") in (QUOTE_FORMAT, METRIC_FORMAT, STEP_FORMAT):
+    if state.get("grounded_format") in (QUOTE_FORMAT, METRIC_FORMAT, STEP_FORMAT, LOCAL_FORMAT):
         system = QUOTE_BRIEF
     elif state.get("grounded_format") in (WINDOW_FORMAT, PLAN_FORMAT, FIELD_FORMAT, ANCHOR_FORMAT):
         system = WINDOW_BRIEF

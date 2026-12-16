@@ -289,6 +289,18 @@ def check_method(text, *, steps=False):
     return re.sub(r"(?:并说明|另说明|单独说明|单列说明)(?=[，。]|$)", "并单列", text)
 
 
+def filter_method(text):
+    """Classify predicates in a requested aggregation, leaving any live assertion blocked."""
+    if not text.startswith("核对") or not re.search(r"分组|去重|排序|分子|分母|求和|汇总", text):
+        return text
+    text = re.sub(r"筛(?:选)?已完成(?=且|的)", "筛选完成状态", text)
+    text = re.sub(r"(汇总[^，。]{0,12})已完成的",r"\1完成的",text)
+    return re.sub(
+        r"([，,])其(?=中[^，。]{1,24}为分[子母]|[^，。]{1,24}(?:计入|去重|为分[子母]))",
+        r"\1按该", text,
+    )
+
+
 def _observation_intent(question):
     """Normalize the intent for routing only. Preserve quantities and independent manual requests."""
     question = re.sub(r"(?:单|仅|只|光)(?:依靠|根据|依据|凭借|凭|靠|看|用|有|读)", "仅凭", question)
@@ -308,10 +320,12 @@ _PERIOD = re.compile(
 
 
 def operational_gap(question, *, contextual=False, expanded=False, precise=False, plan=False,
-                    statistics=False, groups=False, outcomes=False, metrics=False, steps=False):
+                    statistics=False, groups=False, outcomes=False, metrics=False, steps=False, totals=False):
     """A question about actual measurements with explicitly missing observations."""
     if steps:
         question = _PERIOD.sub("上周", question)
+    if totals:
+        question = re.sub("总量|合计|总和|总额|次数|累计量|汇总值|总金额", "总数", question)
     if metrics:
         question = _observation_intent(question)
     if outcomes:
@@ -392,7 +406,7 @@ def _measurement_only(question, *, followups=False):
 
 
 def needs_observations(state, *, followups=False, expanded=False, precise=False, plan=False,
-                       statistics=False, groups=False, outcomes=False, metrics=False, steps=False):
+                       statistics=False, groups=False, outcomes=False, metrics=False, steps=False, totals=False):
     """A restrictive answer is appropriate only for a standalone measurement request."""
     question = state["question"]
     if state.get("confirmed_context") or state.get("provided_evidence") is not None:
@@ -433,7 +447,7 @@ def needs_observations(state, *, followups=False, expanded=False, precise=False,
         )
     if not operational_gap(question, contextual=True, expanded=expanded, precise=precise,
                            plan=plan, statistics=statistics, groups=groups, outcomes=outcomes,
-                           metrics=metrics, steps=steps) or not _measurement_only(
+                           metrics=metrics, steps=steps, totals=totals) or not _measurement_only(
         inquiry, followups=followups
     ):
         return False

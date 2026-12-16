@@ -387,7 +387,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if getattr(config, "support_quality_mode", False) is True:
             answer_format = grounded_answer.QUALITY_FORMAT
             if callable(getattr(engine.retrieval, "titles", None)):
-                answer_format = grounded_answer.STEP_FORMAT
+                answer_format = grounded_answer.LOCAL_FORMAT
                 observation_plan = (
                     planning and getattr(engine, "grounded_answers", False)
                     and not engine.allowed_tools and policy is None and source_queries.standalone(state)
@@ -417,7 +417,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             # Persist the chosen plan itself. Resumes keep it even if the deployment
             # toggle changes, and old checkpoints use their original unplanned path.
             "query_plan": hint,
-            "source_titles": titles, "source_queries": [],
+            "source_titles": titles, "source_queries": source_queries.local_queries(state, titles) if titles else [],
             "observation_plan": observation_plan,
             "manual_terms": planning and not engine.allowed_tools and policy is None,
             "status_action": status_action,
