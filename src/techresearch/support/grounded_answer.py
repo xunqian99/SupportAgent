@@ -18,6 +18,7 @@ from . import (
     manual_terms,
     question_coverage,
     reviewed_claims,
+    reviewed_quotes,
     section_context,
     semantic_evidence,
 )
@@ -57,7 +58,9 @@ WINDOW_FORMAT = "support-grounded-v24"
 PLAN_FORMAT = "support-grounded-v25"
 FIELD_FORMAT = "support-grounded-v26"
 ANCHOR_FORMAT = "support-grounded-v27"
-WITH_FIELDS_REVIEW = (FIELD_FORMAT, ANCHOR_FORMAT)
+QUOTE_FORMAT = "support-grounded-v28"
+WITH_ANCHORS = (ANCHOR_FORMAT, QUOTE_FORMAT)
+WITH_FIELDS_REVIEW = (FIELD_FORMAT, *WITH_ANCHORS)
 WITH_PLAN = (PLAN_FORMAT, *WITH_FIELDS_REVIEW)
 WITH_WINDOWS = (WINDOW_FORMAT, *WITH_PLAN)
 WITH_REVIEW = (REVIEWED_FORMAT, *WITH_WINDOWS)
@@ -513,7 +516,7 @@ class GroundedAnswer:
             contextual=version in WITH_CONTEXT, declarations=version in WITH_DECLARATIONS,
             clauses=version in WITH_CLAUSES, signatures=version in WITH_SIGNATURES,
             reviewed=version in WITH_REVIEW, windows=version in WITH_WINDOWS, plan=version in WITH_PLAN,
-            field_rows=version in WITH_FIELDS_REVIEW, anchors=version == ANCHOR_FORMAT,
+            field_rows=version in WITH_FIELDS_REVIEW, anchors=version in WITH_ANCHORS, quotes=version == QUOTE_FORMAT,
         )
 
     def __init__(self, prompt, catalog, *, sourced=True, scoped=True, observed=True, coverage=True,
@@ -521,7 +524,7 @@ class GroundedAnswer:
                  publish=False, fields=False, claims=False, manual=False, balanced=False, definitions=False,
                  semantic=False, relations=False, sections=False, intent=False, bound=False,
                  contextual=False, declarations=False, clauses=False, signatures=False, reviewed=False,
-                 windows=False, plan=False, field_rows=False, anchors=False, boundaries=()):
+                 windows=False, plan=False, field_rows=False, anchors=False, quotes=False, boundaries=()):
         packet = json.loads(prompt)
         self.sourced = sourced
         self.scoped = sourced and scoped
@@ -576,11 +579,12 @@ class GroundedAnswer:
         self.plan = self.windows and plan
         self.field_rows = self.plan and field_rows
         self.anchors = self.field_rows and anchors
+        self.verified_quotes = self.anchors and quotes
         self.confirmed_claims = 0
         self.gap_only = (
             question_coverage.operational_gap(self.question, contextual=contextual, expanded=self.reviewed,
                                               precise=self.windows, plan=self.plan, statistics=self.field_rows,
-                                              groups=self.anchors)
+                                              groups=self.anchors, outcomes=self.verified_quotes)
             if self.bound and not self.response and not packet.get("confirmed_context")
             and (not contextual or packet.get("limits", {}).get("needs_observations") is True)
             and all(e.get("kind") == "document" for e in catalog)
@@ -598,6 +602,9 @@ class GroundedAnswer:
             self.measurement = None
         self.measurement_source = None
         self.hints = packet.get("limits", {}).get("brief", {}) if self.relations else None
+        self.locators = self.hints if self.verified_quotes else None
+        if self.verified_quotes:
+            self.hints = reviewed_quotes.translations(self.locators)
         self.manual_count = 0
         self.private = set(private_values(packet)) if sourced else set()
         self.known = _markers(packet["question"])
@@ -936,6 +943,8 @@ class GroundedAnswer:
                 checked = manual_terms.advice_for_validation(key, checked)
             if self.fields and key == "CHECK":
                 checked = manual_terms.read_only_check(checked)
+                if self.verified_quotes and self.gap_only:
+                    checked = question_coverage.check_method(checked)
             if self.manual:
                 if key == "CHECK":
                     if self.balanced and not answer_balance.check_scope(text):
@@ -1095,6 +1104,18 @@ class GroundedAnswer:
         self.witnesses.setdefault(text, [(key, span) for span in spans])
         return target, text
 
+    def _quote_instead(self, line, item):
+        match = reviewed_quotes.matched(line, self.locators, item, self.entries, self.delivered)
+        if not match:
+            return None
+        key, number, witness = match
+        literal = " ".join(witness["quote"].split())
+        if self._private(literal) or not _displayable(literal):
+            return None
+        text = f"手册原文为“{literal}” [{key}]。"
+        self.witnesses.setdefault(text, [(key, witness)])
+        return [key, number, literal], text
+
     def _accept(self, raw):
         line = raw.strip()
         if not line:
@@ -1202,6 +1223,8 @@ class GroundedAnswer:
                 text = self._render(shorter)
         if self.anchors and not text and (review := self._recover_declaration(selection)):
             item, text = review
+        if self.verified_quotes and not text and (literal := self._quote_instead(line, selection)):
+            item, text = literal
         if not text:
             self._reject()
             return None

@@ -279,9 +279,17 @@ def check_terms(check, question):
     return re.sub(r"自动[\u4e00-\u9fff]{2}",lambda m: m[0][2:] if m[0] in question else m[0],check)
 
 
+def check_method(text):
+    """A request to label incomplete rows doesn't assert a result."""
+    return re.sub(r"(?:并说明|另说明|单独说明|单列说明)(?=[，。]|$)", "并单列", text)
+
+
 def operational_gap(question, *, contextual=False, expanded=False, precise=False, plan=False,
-                    statistics=False, groups=False):
+                    statistics=False, groups=False, outcomes=False):
     """A question about actual measurements with explicitly missing observations."""
+    if outcomes:
+        question = re.sub(r"前天|前日|前一周|上个星期|近几日|前一日", "昨天",question)
+        question = re.sub(r"指出|找出|筛出|报出", "列出",question)
     if precise:
         question = re.sub(r"(?:只|仅)(?:拿到|收到|提供了?|看过|给了?|能看到|参考|依据)", "只有", question)
     if groups:
@@ -357,7 +365,7 @@ def _measurement_only(question, *, followups=False):
 
 
 def needs_observations(state, *, followups=False, expanded=False, precise=False, plan=False,
-                       statistics=False, groups=False):
+                       statistics=False, groups=False, outcomes=False):
     """A restrictive answer is appropriate only for a standalone measurement request."""
     question = state["question"]
     if state.get("confirmed_context") or state.get("provided_evidence") is not None:
@@ -384,7 +392,7 @@ def needs_observations(state, *, followups=False, expanded=False, precise=False,
         inquiry = inquiry.replace("请求", "调用")
         inquiry = re.sub(r"(?:哪[批家台个种]|比例|最大|最高|最低|数量|排名)", "多少", inquiry)
     if not operational_gap(question, contextual=True, expanded=expanded, precise=precise,
-                           plan=plan, statistics=statistics, groups=groups) or not _measurement_only(
+                           plan=plan, statistics=statistics, groups=groups, outcomes=outcomes) or not _measurement_only(
         inquiry, followups=followups
     ):
         return False
