@@ -279,8 +279,13 @@ def check_terms(check, question):
     return re.sub(r"自动[\u4e00-\u9fff]{2}",lambda m: m[0][2:] if m[0] in question else m[0],check)
 
 
-def check_method(text):
+def check_method(text, *, steps=False):
     """A request to label incomplete rows doesn't assert a result."""
+    if steps:
+        text = re.sub(
+            r"(确认|核实|检查)((?:观察|采样|统计|监测)(?:期限?|时长|窗口|时间窗))已满",
+            r"\1\2是否已满", text,
+        )
     return re.sub(r"(?:并说明|另说明|单独说明|单列说明)(?=[，。]|$)", "并单列", text)
 
 
@@ -296,11 +301,19 @@ def _observation_intent(question):
     return question
 
 
+_PERIOD = re.compile(
+    r"(?:最近|近|过去|此前|之前|过去的|最近的)(?:[一二两三四五六七八九十几]+|\d{1,3})个?"
+    r"(?:分钟|小时|天|日|周|星期|月|季度|年)"
+)
+
+
 def operational_gap(question, *, contextual=False, expanded=False, precise=False, plan=False,
-                    statistics=False, groups=False, outcomes=False, metrics=False):
+                    statistics=False, groups=False, outcomes=False, metrics=False, steps=False):
+    """A question about actual measurements with explicitly missing observations."""
+    if steps:
+        question = _PERIOD.sub("上周", question)
     if metrics:
         question = _observation_intent(question)
-    """A question about actual measurements with explicitly missing observations."""
     if outcomes:
         question = re.sub(r"前天|前日|前一周|上个星期|近几日|前一日", "昨天",question)
         question = re.sub(r"指出|找出|筛出|报出", "列出",question)
@@ -379,7 +392,7 @@ def _measurement_only(question, *, followups=False):
 
 
 def needs_observations(state, *, followups=False, expanded=False, precise=False, plan=False,
-                       statistics=False, groups=False, outcomes=False, metrics=False):
+                       statistics=False, groups=False, outcomes=False, metrics=False, steps=False):
     """A restrictive answer is appropriate only for a standalone measurement request."""
     question = state["question"]
     if state.get("confirmed_context") or state.get("provided_evidence") is not None:
@@ -392,6 +405,12 @@ def needs_observations(state, *, followups=False, expanded=False, precise=False,
     ):
         return False
     inquiry = question
+    if steps and re.search(
+        r"(?:哪些|哪种|哪个|什么).{0,6}(?:参数|选项|开关|命令|接口)(?:能|可以|可|用来)|"
+        r"(?:另[外请]?|顺便|也请|同时|并请|还请)(?:告诉我|请)?(?:解释|说明|提供|介绍|给出|描述)"
+        r".{0,16}(?:步骤|用法|接口|选项|行为|命令|配置|设置|参数|操作|原因|原理|方式)", question,
+    ):
+        return False
     if expanded and re.search(r"(?:超过|超出|大于|长于|少于|低于)[零一二两三四五六七八九十百千\d]+(?:毫秒|秒|分钟|小时|天)", question):
         inquiry = re.sub(r"列出", "哪些", question)
     if precise:
@@ -414,7 +433,7 @@ def needs_observations(state, *, followups=False, expanded=False, precise=False,
         )
     if not operational_gap(question, contextual=True, expanded=expanded, precise=precise,
                            plan=plan, statistics=statistics, groups=groups, outcomes=outcomes,
-                           metrics=metrics) or not _measurement_only(
+                           metrics=metrics, steps=steps) or not _measurement_only(
         inquiry, followups=followups
     ):
         return False
@@ -428,6 +447,8 @@ def needs_observations(state, *, followups=False, expanded=False, precise=False,
     )
     if expanded:
         content = re.sub(r"(?:超过|超出|大于|长于|少于|低于)[零一二两三四五六七八九十百千\d]+(?:毫秒|秒|分钟|小时|天)", "阈值", content)
+    if steps:
+        content = _PERIOD.sub("时段", content)
     if re.search(r"\d|[零〇一二两三四五六七八九十百千万亿]{2,}", content):
         return False
     # Preserve a second, answerable request regardless of its position.

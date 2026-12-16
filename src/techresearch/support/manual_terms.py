@@ -118,6 +118,18 @@ def review_focus(question):
     return focus(question) + "".join("\n核对范围包括" + h + "。" for h in hints[:2])
 
 
+def verified_condition(text, quote):
+    """Restate a complete conditional measurement without inferring a biconditional."""
+    enabled = re.search(r"\(if ([a-z][a-z0-9_]+) is enabled, otherwise zero\)\s*$", quote)
+    if not enabled or len(quote.splitlines()) != 1:
+        return None
+    return re.sub(
+        rf"仅在启用\s*{enabled[1]}\s*时有值[，,]否则为零(?=[。.]?$)",
+        f"启用 {enabled[1]} 时统计，否则为零",
+        text,
+    )
+
+
 def review_claim(text, quote):
     if re.search(r"提要|候选段落|提示词|段落编号|内部指令", text):
         return False

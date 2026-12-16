@@ -60,7 +60,9 @@ FIELD_FORMAT = "support-grounded-v26"
 ANCHOR_FORMAT = "support-grounded-v27"
 QUOTE_FORMAT = "support-grounded-v28"
 METRIC_FORMAT = "support-grounded-v29"
-WITH_QUOTES = (QUOTE_FORMAT, METRIC_FORMAT)
+STEP_FORMAT = "support-grounded-v30"
+WITH_METRICS = (METRIC_FORMAT, STEP_FORMAT)
+WITH_QUOTES = (QUOTE_FORMAT, *WITH_METRICS)
 WITH_ANCHORS = (ANCHOR_FORMAT, *WITH_QUOTES)
 WITH_FIELDS_REVIEW = (FIELD_FORMAT, *WITH_ANCHORS)
 WITH_PLAN = (PLAN_FORMAT, *WITH_FIELDS_REVIEW)
@@ -519,7 +521,7 @@ class GroundedAnswer:
             clauses=version in WITH_CLAUSES, signatures=version in WITH_SIGNATURES,
             reviewed=version in WITH_REVIEW, windows=version in WITH_WINDOWS, plan=version in WITH_PLAN,
             field_rows=version in WITH_FIELDS_REVIEW, anchors=version in WITH_ANCHORS,
-            quotes=version in WITH_QUOTES, metrics=version == METRIC_FORMAT,
+            quotes=version in WITH_QUOTES, metrics=version in WITH_METRICS, steps=version == STEP_FORMAT,
         )
 
     def __init__(self, prompt, catalog, *, sourced=True, scoped=True, observed=True, coverage=True,
@@ -528,7 +530,7 @@ class GroundedAnswer:
                  semantic=False, relations=False, sections=False, intent=False, bound=False,
                  contextual=False, declarations=False, clauses=False, signatures=False, reviewed=False,
                  windows=False, plan=False, field_rows=False, anchors=False, quotes=False,
-                 metrics=False, boundaries=()):
+                 metrics=False, steps=False, boundaries=()):
         packet = json.loads(prompt)
         self.sourced = sourced
         self.scoped = sourced and scoped
@@ -585,12 +587,13 @@ class GroundedAnswer:
         self.anchors = self.field_rows and anchors
         self.verified_quotes = self.anchors and quotes
         self.metrics = self.verified_quotes and metrics
+        self.steps = self.metrics and steps
         self.confirmed_claims = 0
         self.gap_only = (
             question_coverage.operational_gap(self.question, contextual=contextual, expanded=self.reviewed,
                                               precise=self.windows, plan=self.plan, statistics=self.field_rows,
                                               groups=self.anchors, outcomes=self.verified_quotes,
-                                              metrics=self.metrics)
+                                              metrics=self.metrics, steps=self.steps)
             if self.bound and not self.response and not packet.get("confirmed_context")
             and (not contextual or packet.get("limits", {}).get("needs_observations") is True)
             and all(e.get("kind") == "document" for e in catalog)
@@ -950,7 +953,7 @@ class GroundedAnswer:
             if self.fields and key == "CHECK":
                 checked = manual_terms.read_only_check(checked)
                 if self.verified_quotes and self.gap_only:
-                    checked = question_coverage.check_method(checked)
+                    checked = question_coverage.check_method(checked, steps=self.steps)
             if self.manual:
                 if key == "CHECK":
                     if self.balanced and not answer_balance.check_scope(text):
@@ -1090,6 +1093,9 @@ class GroundedAnswer:
         else:
             return None
         key, _, statement = item
+        if self.steps and (verified := manual_terms.verified_condition(statement, source)):
+            statement = verified
+            item = [key, item[1], statement]
         if (len(statement)>150 or reviewed_claims.unsafe(statement)
                 or not self._checked_statement(key,statement,source)):
             return False
@@ -1176,6 +1182,13 @@ class GroundedAnswer:
             self._reject()
             return None
         selection = item
+        if (self.steps and self.manual_count >= 2 and isinstance(item, list)
+                and len(item) == 3 and isinstance(item[2], str)
+                and "前者" in item[2] and "后者" in item[2]
+                and len({k for line in self.emitted for k, _ in self.witnesses.get(line, ())}) > 1):
+            # A single tag cannot establish a recap of two different sources.
+            self._reject()
+            return None
         window = self._window(item) if self.windows else None
         if window is False:
             self._reject()
