@@ -50,3 +50,42 @@ def test_cost_check_matches_event_pair_to_case_and_usage(issue):
         call["usage"] = None
     with pytest.raises(ValueError):
         audit.verify_charge(pair, call, "q", 2, 10, 410)
+
+
+@pytest.mark.parametrize(
+    "issue", ["ok", "model", "usage", "status", "kind", "cap", "discount", "no_stop", "offset"]
+)
+def test_single_interrupted_charge_requires_all_of_the_frozen_events(issue):
+    call = dict(
+        model="qwen4-max",
+        usage=None,
+        kind="chat_stream",
+        status="failed",
+        error="OpenAIConnectionError",
+    )
+    shared = dict(n=77, case="H07")
+    pair = dict(**shared, model=call["model"], reserved=825380)
+    events = [
+        dict(**pair, event="reserve", spent=2223904),
+        dict(**pair, event="settle", spent=3049284, charge=None),
+        dict(**shared, event="stop", spent=3049284, reason="unknown_usage"),
+    ]
+    cap = 9800000
+    spent = 2223904
+    if issue == "ok":
+        assert audit.interrupted_charge(events, call, spent, cap) == 3049284
+        with pytest.raises(ValueError):
+            audit.verify_charge(events[:2], call, "H07", 77, spent, cap)
+        return
+    if issue in call:
+        call[issue] = "changed"
+    if issue == "cap":
+        cap = 3049283
+    if issue == "discount":
+        events[1].update(charge=0, spent=spent)
+    if issue == "no_stop":
+        events.pop()
+    if issue == "offset":
+        spent -= 1
+    with pytest.raises(ValueError):
+        audit.interrupted_charge(events, call, spent, cap)

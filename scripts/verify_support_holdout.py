@@ -140,13 +140,87 @@ def verify_charge(pair, call, case_id, number, spent, cap):
     return spent + fee
 
 
+def interrupted_charge(events, call, spent, cap):
+    """Audit the one archived interruption. Never authorize dispatch or estimate missing usage."""
+    identity = dict(n=77, case="H07")
+    cost = dict(**identity, model="qwen4-max", reserved=825380)
+    expected = [
+        dict(**cost, event="reserve", spent=2223904),
+        dict(**cost, event="settle", spent=3049284, charge=None),
+        dict(**identity, event="stop", spent=3049284, reason="unknown_usage"),
+    ]
+    require(
+        events == expected
+        and spent == 2223904
+        and spent + cost["reserved"] <= cap
+        and call["model"] == cost["model"]
+        and call["kind"] == "chat_stream"
+        and call["error"] == "OpenAIConnectionError"
+        and call["status"] == "failed"
+        and call["usage"] is None,
+        "interrupted request",
+    )
+    return spent + cost["reserved"]
+
+
+def verify_segments(base, report, frozen, plan, ledger_bytes):
+    """Verify the aggregate is a byte-for-byte union with no repeated question."""
+    segments = frozen["segments"]
+    first, second = base / "proof20-blind-20-1216", base / "proof20-remaining-1216"
+    require(segments == report["segments"] and len(segments) == 2, "segment list")
+    combined = b""
+    for folder, ids in ((first, plan["ids"][:7]), (second, plan["ids"][7:])):
+        raw = (folder / "freeze.json").read_bytes()
+        require(sha(raw) == segments[folder.name], "segment freeze")
+        part = json.loads(raw)
+        config = (folder / "plan.json").read_bytes()
+        ledger = (folder / "ledger.jsonl").read_bytes()
+        require(sha(config) == part["plan"] and sha(ledger) == part["ledger"], "segment hashes")
+        combined += ledger
+        for sub in ("answers", "started"):
+            hashes = {p.name: sha(p.read_bytes()) for p in (folder / sub).glob("*.json")}
+            require(
+                hashes == part[sub] == {i + ".json": frozen[sub][i + ".json"] for i in ids},
+                "segment cases",
+            )
+        if folder == first:
+            require(
+                part["plan"] == frozen["plan"]
+                and sha((folder / "run.py").read_bytes()) == plan["script"]
+                and part["stop"] == "unknown_usage"
+                and part["requests"] == 77
+                and part["spent"] == 3049284
+                and len(ledger.splitlines()) == 155
+                and json.loads(ledger.splitlines()[-1])
+                == frozen["interruption"]
+                == report["interruption"],
+                "interrupted segment",
+            )
+        else:
+            resume = json.loads(config)
+            require(
+                resume["runner"] == sha((folder / "remaining.py").read_bytes())
+                and resume["parent_freeze"] == part["parent"] == segments[first.name]
+                and resume["plan"] == frozen["plan"]
+                and resume["unstarted"] == ids
+                and resume["reserved_before"] == 3049284
+                and resume["remaining"] == 6750716
+                and part["stop"] is None
+                and part["requests"] == frozen["requests"]
+                and part["spent"] == frozen["spent"],
+                "continuation",
+            )
+    require(ledger_bytes == combined, "combined ledger")
+
+
 def review(base, *, batch):
     """Check a historical run against its own frozen files, even after HEAD changes."""
     from scripts.support_usage_budget import UNITS
 
     metadata = verify(base, batch=batch)
     key = {"semantic": "relations", "bound": "context19"}.get(batch, batch)
-    folder = base / f"{key}-blind-20-1216"
+    combined = batch == "proof20"
+    folder = base / ("proof20-combined-1216" if combined else f"{key}-blind-20-1216")
     package = base / (
         "semantic-holdout-20-1215" if batch == "semantic" else f"{batch}-holdout-20-1216"
     )
@@ -174,7 +248,10 @@ def review(base, *, batch):
         "report hashes",
     )
     require(frozen["stop"] is None and plan["cap_yuan"] == report["budget_yuan"], "incomplete run")
-    ledger = [json.loads(line) for line in sealed("ledger.jsonl", frozen["ledger"]).splitlines()]
+    raw = sealed("ledger.jsonl", frozen["ledger"])
+    if combined:
+        verify_segments(base, report, frozen, plan, raw)
+    ledger = [json.loads(line) for line in raw.splitlines()]
     score_text = (ROOT / f"docs/answer-quality-{key}.csv").read_text(encoding="utf8")
     require(sha(score_text.encode()) == report["scores_lf_sha256"], "changed labels")
     scores = list(csv.DictReader(score_text.splitlines()))
@@ -185,7 +262,7 @@ def review(base, *, batch):
             names == set(frozen[subdir]) == {p.name for p in (folder / subdir).glob("*.json")},
             "case files",
         )
-    passed = points = n = spent = 0
+    passed = points = n = spent = cursor = 0
     cap = int(plan["cap_yuan"] * UNITS)
     for g, score, item in zip(gold, scores, report["rows"], strict=True):
         case = g["case_id"]
@@ -213,8 +290,14 @@ def review(base, *, batch):
         passed += value
         points += int(score["point1"]) + int(score["point2"])
         for call in row["calls"]:
-            spent = verify_charge(ledger[2 * n : 2 * n + 2], call, case, n + 1, spent, cap)
             n += 1
+            if combined and n == 77:
+                require(case == "H07" and not answer and not value, "interrupted answer")
+                spent = interrupted_charge(ledger[cursor : cursor + 3], call, spent, cap)
+                cursor += 3
+            else:
+                spent = verify_charge(ledger[cursor : cursor + 2], call, case, n, spent, cap)
+                cursor += 2
         require(spent == row["spent"], "per-case cost")
     totals = report["totals"]
     require(
@@ -222,7 +305,7 @@ def review(base, *, batch):
         "scores",
     )
     require(report["threshold_met"] == (passed >= manifest["threshold"]), "target")
-    require(n == frozen["requests"] == report["requests"] and len(ledger) == n * 2, "requests")
+    require(n == frozen["requests"] == report["requests"] and len(ledger) == cursor, "requests")
     require(
         frozen["spent"] == spent
         and spent / UNITS == frozen["estimated_yuan"] == report["estimated_yuan"],
@@ -240,6 +323,17 @@ def review(base, *, batch):
             "cumulative budget",
         )
         metadata["cumulative_yuan"] = report["cumulative_yuan"]
+        if combined:
+            require(
+                cap == 9800000
+                and frozen["reserved_unknown"] == 825380
+                and report["retained_yuan"] == 825380 / UNITS
+                and report["known_usage_yuan"] == (spent - 825380) / UNITS
+                and report["known_cumulative_yuan"] == (prior + spent - 825380) / UNITS
+                and report["usage"]["unknown_usage"] == 1,
+                "retained reserve",
+            )
+            metadata["retained_yuan"] = report["retained_yuan"]
     return {
         **metadata,
         "passed": passed,
