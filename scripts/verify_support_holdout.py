@@ -25,7 +25,7 @@ def require(condition, message):
         raise ValueError(message)
 
 
-TRIALS = ["pilot21", "signature22", "review23", "window24", "plan25", "repeat25"]
+TRIALS = ["pilot21", "signature22", "review23", "window24", "plan25", "repeat25", "fields26"]
 
 
 def verify(base, *, batch="semantic"):
@@ -328,7 +328,8 @@ def review(base, *, batch):
         earlier = review(base, batch=chain[chain.index(batch) - 1])
         limit = 100 if batch in TRIALS else 12
         if batch in TRIALS:
-            require(plan["cap_yuan"] == 6, "trial cap")
+            cap_by_size = {20: 6, 40: 10}
+            require(plan["cap_yuan"] == cap_by_size.get(manifest["case_count"]), "trial cap")
         prior = round(earlier.get("cumulative_yuan", earlier["estimated_yuan"]) * UNITS)
         require(
             prior == plan["previous_charge"]
