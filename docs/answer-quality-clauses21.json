@@ -1,0 +1,268 @@
+{
+  "reviewer_kind": "AI",
+  "human_reviewed": false,
+  "formal_quality_evaluation": false,
+  "provider_calls": 0,
+  "scope": "replay_only",
+  "replay": {
+    "source": "a70fab5bd9220f856c0a1ee8dc91f8a52538ba503141f7124570669be0f87369",
+    "corpus": "ef34ad7a8a83b200214097cc5c8573e2fe0f2d5e7f6db41deb77fcd3d708caa6",
+    "script": "c0626d056ad5912b9167821a5c423a1aa473440709aa3ca637317906f2751870",
+    "provider_calls": 0,
+    "baseline": "support-grounded-v20",
+    "candidate": "support-grounded-v21",
+    "intent": {
+      "rows": 20,
+      "changed": []
+    },
+    "context19": {
+      "rows": 20,
+      "changed": []
+    },
+    "proof20": {
+      "rows": 20,
+      "changed": [
+        "H06",
+        "H13",
+        "H14",
+        "H16",
+        "H18"
+      ]
+    },
+    "exposed": {
+      "rows": 20,
+      "changed": []
+    },
+    "current": {
+      "rows": 72,
+      "changed": []
+    },
+    "older": {
+      "rows": 72,
+      "changed": []
+    },
+    "details_sha256": "c88a4d26d4593407faf80d05cd97564b9aa7493d9aeb5cb38bc16ba21c4c1cbf"
+  },
+  "paired_controls": {
+    "first_before_debugging": {
+      "source": "a0591fa7d43ceba096b7b55888fc135e8562a984bad64648e0572a2d7daca73c",
+      "cases": "d755f2b2a31bf3aa46cd39cb8aadb753975a77192989c51f4b14c868b0b3c895",
+      "count": 24,
+      "provider_calls": 0,
+      "support-grounded-v20": {
+        "both": 2,
+        "dropped": [
+          "音频",
+          "视频",
+          "文件",
+          "出库",
+          "分析",
+          "票务",
+          "字体",
+          "缓存",
+          "归档",
+          "主机",
+          "园艺",
+          "联网",
+          "出版",
+          "转码",
+          "曲线",
+          "动画",
+          "物料",
+          "传感",
+          "通知"
+        ],
+        "leaked": [
+          "通信",
+          "发票",
+          "餐饮"
+        ]
+      },
+      "support-grounded-v21": {
+        "both": 17,
+        "dropped": [
+          "分析",
+          "归档",
+          "园艺",
+          "转码"
+        ],
+        "leaked": [
+          "通信",
+          "发票",
+          "餐饮",
+          "转码"
+        ]
+      },
+      "details_sha256": "65d4f98c9d35c0b69b5b8b4c7a4bb3a032d9b7ea2aead5fa17844eda365164b7"
+    },
+    "first_at_5731786": {
+      "source": "6220211824ba5c4a9e6b260d16c3c6c75b32b77c72e8b693e0d7330e5208b071",
+      "cases": "d755f2b2a31bf3aa46cd39cb8aadb753975a77192989c51f4b14c868b0b3c895",
+      "count": 24,
+      "provider_calls": 0,
+      "support-grounded-v20": {
+        "both": 2,
+        "dropped": [
+          "音频",
+          "视频",
+          "文件",
+          "出库",
+          "分析",
+          "票务",
+          "字体",
+          "缓存",
+          "归档",
+          "主机",
+          "园艺",
+          "联网",
+          "出版",
+          "转码",
+          "曲线",
+          "动画",
+          "物料",
+          "传感",
+          "通知"
+        ],
+        "leaked": [
+          "通信",
+          "发票",
+          "餐饮"
+        ]
+      },
+      "support-grounded-v21": {
+        "both": 24,
+        "dropped": [],
+        "leaked": []
+      },
+      "details_sha256": "36dd411c35a31eb17ed9af9d5e74f6e169198d7e1706fe5051b0ece22ca834e2"
+    },
+    "second_at_5731786": {
+      "source": "6220211824ba5c4a9e6b260d16c3c6c75b32b77c72e8b693e0d7330e5208b071",
+      "cases": "a3d6d7eaeab3f6e9549f7ff08d966dbd361a95fd6c97c599a1b7636888cc58b2",
+      "count": 24,
+      "provider_calls": 0,
+      "support-grounded-v20": {
+        "both": 1,
+        "dropped": [
+          "转账",
+          "话筒",
+          "门禁",
+          "气象",
+          "课程",
+          "电台",
+          "车间",
+          "地理",
+          "数据集",
+          "语音",
+          "扫描",
+          "缩放",
+          "实验室",
+          "计费",
+          "灯光"
+        ],
+        "leaked": [
+          "数控",
+          "远程存储",
+          "工作站",
+          "收据",
+          "税务",
+          "车票",
+          "云盘",
+          "索引"
+        ]
+      },
+      "support-grounded-v21": {
+        "both": 22,
+        "dropped": [],
+        "leaked": [
+          "工作站",
+          "车票"
+        ]
+      },
+      "details_sha256": "45f59167014f782f92a1af825d2e8c15e4290923c7831a209467852fab18a2d3"
+    },
+    "first_after_debugging": {
+      "source": "a70fab5bd9220f856c0a1ee8dc91f8a52538ba503141f7124570669be0f87369",
+      "cases": "d755f2b2a31bf3aa46cd39cb8aadb753975a77192989c51f4b14c868b0b3c895",
+      "count": 24,
+      "provider_calls": 0,
+      "support-grounded-v20": {
+        "both": 2,
+        "dropped": [
+          "音频",
+          "视频",
+          "文件",
+          "出库",
+          "分析",
+          "票务",
+          "字体",
+          "缓存",
+          "归档",
+          "主机",
+          "园艺",
+          "联网",
+          "出版",
+          "转码",
+          "曲线",
+          "动画",
+          "物料",
+          "传感",
+          "通知"
+        ],
+        "leaked": [
+          "通信",
+          "发票",
+          "餐饮"
+        ]
+      },
+      "support-grounded-v21": {
+        "both": 24,
+        "dropped": [],
+        "leaked": []
+      },
+      "details_sha256": "36dd411c35a31eb17ed9af9d5e74f6e169198d7e1706fe5051b0ece22ca834e2"
+    },
+    "second_after_debugging": {
+      "source": "a70fab5bd9220f856c0a1ee8dc91f8a52538ba503141f7124570669be0f87369",
+      "cases": "a3d6d7eaeab3f6e9549f7ff08d966dbd361a95fd6c97c599a1b7636888cc58b2",
+      "count": 24,
+      "provider_calls": 0,
+      "support-grounded-v20": {
+        "both": 1,
+        "dropped": [
+          "转账",
+          "话筒",
+          "门禁",
+          "气象",
+          "课程",
+          "电台",
+          "车间",
+          "地理",
+          "数据集",
+          "语音",
+          "扫描",
+          "缩放",
+          "实验室",
+          "计费",
+          "灯光"
+        ],
+        "leaked": [
+          "数控",
+          "远程存储",
+          "工作站",
+          "收据",
+          "税务",
+          "车票",
+          "云盘",
+          "索引"
+        ]
+      },
+      "support-grounded-v21": {
+        "both": 24,
+        "dropped": [],
+        "leaked": []
+      },
+      "details_sha256": "8770cf0db094b4842267157b85bdde590a343dd9a9efed61c528576d5fec6893"
+    }
+  }
+}

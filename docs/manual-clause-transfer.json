@@ -1,0 +1,199 @@
+[
+  {
+    "topic": "转账",
+    "question": "reconciling 有什么含义和限制？",
+    "claim": "reconciling 表示账本当前没有在处理交易",
+    "positive": "reconciling: The ledger is currently not processing transactions.",
+    "negative": "reconciling: The ledger is currently processing transactions.",
+    "phrase": "没有在处理"
+  },
+  {
+    "topic": "数控",
+    "question": "pause cycle 有什么含义和限制？",
+    "claim": "pause cycle 表示机器当前未运行程序",
+    "positive": "pause cycle : The machine is not currently running a program.",
+    "negative": "pause cycle : The machine is currently running a program.",
+    "phrase": "未运行"
+  },
+  {
+    "topic": "远程存储",
+    "question": "sync wait 有什么含义和限制？",
+    "claim": "sync wait 意味着系统当前并未写入数据",
+    "positive": "sync wait: The system is not currently writing data.",
+    "negative": "sync wait: The system is not currently reading data.",
+    "phrase": "未写入"
+  },
+  {
+    "topic": "工作站",
+    "question": "line busy 有什么含义和限制？",
+    "claim": "line busy 表示接收器暂时没有在接收指令",
+    "positive": "line busy: The receiver is not currently receiving commands.",
+    "negative": "line busy: The receiver is currently receiving commands.",
+    "phrase": "没有在接收"
+  },
+  {
+    "topic": "话筒",
+    "question": "quiet 有什么含义和限制？",
+    "claim": "quiet 表示设备当前没有录制声音",
+    "positive": "quiet: The device is not currently recording audio.",
+    "negative": "active: The device is not currently recording audio. quiet: The device is currently recording audio.",
+    "phrase": "没有录制"
+  },
+  {
+    "topic": "门禁",
+    "question": "Badge 有什么含义和限制？",
+    "claim": "Badge 只有在区域为 local 时才会被接受",
+    "positive": "Badge is only accepted if the zone is local.",
+    "negative": "Badge is accepted if the zone is local.",
+    "phrase": "接受"
+  },
+  {
+    "topic": "气象",
+    "question": "Wind 有什么含义和限制？",
+    "claim": "Wind 只有在模式为 outdoor 时才会显示",
+    "positive": "Wind will only be displayed when the mode is outdoor.",
+    "negative": "Wind will only be displayed when the mode is outdoor or automatic.",
+    "phrase": "显示"
+  },
+  {
+    "topic": "收据",
+    "question": "Receipt 有什么含义和限制？",
+    "claim": "Receipt 仅在选项为 express 时才发送",
+    "positive": "Receipt is only sent if the option is express.",
+    "negative": "Receipt is not only sent if the option is express.",
+    "phrase": "发送"
+  },
+  {
+    "topic": "税务",
+    "question": "VAT 有什么含义和限制？",
+    "claim": "VAT 只在地区为 island 时才适用",
+    "positive": "VAT is only applied when the region is island.",
+    "negative": "VAT is applied if the region is island. GST is applied only when the region is island.",
+    "phrase": "适用"
+  },
+  {
+    "topic": "课程",
+    "question": "PDF 有什么含义和限制？",
+    "claim": "PDF 只有在状态为 archived 时才会返回",
+    "positive": "PDF files can only be returned when the state is archived.",
+    "negative": "PDF files can only be returned when the state is not archived.",
+    "phrase": "返回"
+  },
+  {
+    "topic": "文具",
+    "question": "Foil 有什么含义和限制？",
+    "claim": "Foil 只有当类型为 gold 时才允许使用",
+    "positive": "Foil is allowed only when the type is gold.",
+    "negative": "Foil is allowed if the type is gold.",
+    "phrase": "允许使用"
+  },
+  {
+    "topic": "车票",
+    "question": "券码 Link 有什么含义和限制？",
+    "claim": "券码 Link 只能在开启扫码时使用",
+    "positive": "Link can only be used when scanning is enabled.",
+    "negative": "Link can only be used when scanning is disabled.",
+    "phrase": "开启扫码"
+  },
+  {
+    "topic": "云盘",
+    "question": "share_id 有什么含义和限制？",
+    "claim": "share_id 为空字符串时会使用文件夹名",
+    "positive": "The folder name is used when share_id is an empty string.",
+    "negative": "The folder name is used when share_id is not an empty string.",
+    "phrase": "使用文件夹名"
+  },
+  {
+    "topic": "索引",
+    "question": "label_key 有什么含义和限制？",
+    "claim": "label_key 设为空字符串时使用文件名",
+    "positive": "The file name is used if label_key is set to an empty string.",
+    "negative": "The file name is used if label_key is set to an empty string or contains spaces.",
+    "phrase": "使用文件名"
+  },
+  {
+    "topic": "电台",
+    "question": "channel_name 有什么含义和限制？",
+    "claim": "channel_name 设为空字符串（默认值）时，使用服务器名称",
+    "positive": "Sets the channel name. The server name is used if this parameter is set to the empty string (which is the default).",
+    "negative": "Sets the channel name. The user name is used if this parameter is set to the empty string (which is the default).",
+    "phrase": "使用服务器名称",
+    "heading": "channel_name"
+  },
+  {
+    "topic": "车间",
+    "question": "line_name 有什么含义和限制？",
+    "claim": "line_name 为默认的空字符串时，使用账户名",
+    "positive": "Defines the workstation label. The account name is used if this parameter is set to the empty string (which is the default).",
+    "negative": "Defines the workstation label. The account name is used if this parameter is set to the empty string (which is not the default).",
+    "phrase": "使用账户名",
+    "heading": "line_name"
+  },
+  {
+    "topic": "地理",
+    "question": "terrain_mode 有什么含义和限制？",
+    "claim": "未包含 Terrain 支持时，该参数被忽略",
+    "positive": "Controls the mode. This parameter is ignored if the renderer was built without Terrain support.",
+    "negative": "Controls the mode. This parameter is ignored if the renderer was built with Terrain support.",
+    "phrase": "忽略",
+    "heading": "terrain_mode"
+  },
+  {
+    "topic": "数据集",
+    "question": "search_path 有什么含义和限制？",
+    "claim": "缺少 Query 支持时，该参数被忽略",
+    "positive": "Sets the search path. This parameter is ignored if Query support is not present.",
+    "negative": "Sets the search path. This parameter is ignored if Query support is present.",
+    "phrase": "忽略",
+    "heading": "search_path"
+  },
+  {
+    "topic": "语音",
+    "question": "echo_device 有什么含义和限制？",
+    "claim": "无 Echo 支持时，该参数会被忽略",
+    "positive": "Specifies the device. This parameter is ignored if the device lacks Echo support.",
+    "negative": "Specifies the device. This parameter is ignored if the device has Echo support.",
+    "phrase": "被忽略",
+    "heading": "echo_device"
+  },
+  {
+    "topic": "扫描",
+    "question": "Crop 有什么含义和限制？",
+    "claim": "Crop 可能导致边缘丢失，操作时须谨慎",
+    "positive": "Be careful with Crop as it may remove edges.",
+    "negative": "Crop can remove edges. Be careful with Rotate as it may remove edges.",
+    "phrase": "导致边缘丢失"
+  },
+  {
+    "topic": "缩放",
+    "question": "Zoom 有什么含义和限制？",
+    "claim": "Zoom 可能造成模糊，使用时须小心",
+    "positive": "Use caution with Zoom as it can cause blur.",
+    "negative": "Use caution with Zoom because it cannot cause blur.",
+    "phrase": "造成模糊"
+  },
+  {
+    "topic": "实验室",
+    "question": "Mix 有什么含义和限制？",
+    "claim": "Mix 容易造成气泡，务必小心",
+    "positive": "Mix can easily introduce bubbles, so be very careful.",
+    "negative": "Mix does not introduce bubbles, so be very careful.",
+    "phrase": "容易造成气泡"
+  },
+  {
+    "topic": "计费",
+    "question": "PostBill 有什么含义和限制？",
+    "claim": "PostBill 使用 TCP 的 send_bill 方法，未开启 bill_flag 时不会生效",
+    "positive": "PostBill uses TCPs send_bill method. This will have no effect unless bill_flag is enabled.",
+    "negative": "PostBill uses TCPs send_bill method. This will have no effect unless bill_flag is disabled.",
+    "phrase": "send_bill"
+  },
+  {
+    "topic": "灯光",
+    "question": "Flash 有什么含义和限制？",
+    "claim": "Flash 使用 UDP 的 send_flash 方法，未启用 auto_mode 时不起作用",
+    "positive": "Flash uses UDPs send_flash method. It won't have any effect unless auto_mode is enabled.",
+    "negative": "Flash uses UDPs send_flash method. It won't have any effect unless auto_mode is disabled.",
+    "phrase": "send_flash"
+  }
+]

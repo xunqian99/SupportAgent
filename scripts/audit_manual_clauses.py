@@ -12,6 +12,7 @@ from techresearch.support.grounded_answer import CLAUSE_FORMAT, DECLARATION_FORM
 from techresearch.support.passages import numbered_entry
 
 CASES = ROOT / "docs/manual-clause-validation.json"
+TRANSFER = ROOT / "docs/manual-clause-transfer.json"
 
 
 async def check(row, version, polarity):
@@ -55,14 +56,18 @@ async def check(row, version, polarity):
     return dict(shown=shown, cited=cited, **result)
 
 
-async def run(output):
+async def run(output, *, transfer=False):
     sys.addaudithook(reject_connections)
-    cases = read(CASES)
+    path = TRANSFER if transfer else CASES
+    cases = read(path)
+    if transfer:
+        known = {case["topic"] for case in read(CASES)}
+        require(not known.intersection(r["topic"] for r in cases), "reused topic")
     require(len(cases) == len({c["topic"] for c in cases}) == 24, "case list")
     before = fingerprint()
     summary = dict(
         source=digest(canonical_json(before).encode()),
-        cases=digest(CASES.read_text(encoding="utf8").encode()),
+        cases=digest(path.read_text(encoding="utf8").encode()),
         count=len(cases),
         provider_calls=0,
     )
@@ -93,4 +98,6 @@ async def run(output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
-    asyncio.run(run(parser.parse_args().output))
+    parser.add_argument("--transfer", action="store_true", help="Run the second set of controls")
+    args = parser.parse_args()
+    asyncio.run(run(args.output, transfer=args.transfer))

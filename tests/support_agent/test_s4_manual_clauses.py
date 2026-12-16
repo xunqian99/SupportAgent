@@ -268,7 +268,9 @@ async def test_an_ignored_parameter_requires_the_correct_condition(variation):
     assert "被忽略" not in result
 
 
-@pytest.mark.parametrize("prefix", ["当前未", "当前并未", "当前没有"])
+@pytest.mark.parametrize(
+    "prefix", ["当前未", "当前并未", "当前没有", "暂时未", "目前没有", "此时并未"]
+)
 @pytest.mark.parametrize("reversed_source", [False, True])
 async def test_activity_negation_remains_aligned_with_variations(prefix, reversed_source):
     source = "paused: The camera is not currently recording video."
@@ -325,11 +327,28 @@ async def test_string_condition_needs_one_unambiguous_positive_source(source, ok
 
 
 @pytest.mark.parametrize("polarity", ["positive", "negative"])
-async def test_frozen_development_pairs(polarity):
-    from scripts.audit_manual_clauses import CASES, check, read
+@pytest.mark.parametrize("transfer", [True, False])
+async def test_frozen_development_pairs(polarity, transfer):
+    from scripts.audit_manual_clauses import CASES, TRANSFER, check, read
 
-    for row in read(CASES):
+    for row in read(TRANSFER if transfer else CASES):
         outcome = await check(row, NEW, polarity)
         assert outcome["shown"] == (polarity == "positive"), row["topic"]
         if polarity == "positive":
             assert outcome["cited"], row["topic"]
+
+
+@pytest.mark.parametrize("switch", ["enabled", "disabled", "turned on", "turned off"])
+@pytest.mark.parametrize("requested", ["启用", "关闭"])
+async def test_switch_direction_is_part_of_the_precondition(requested, switch):
+    statement = f"设备 Scan 只能在{requested}配对时使用"
+    source = f"Scan can only be used when pairing is {switch}."
+    result, _ = await show("Scan 有什么限制？", source, statement)
+    assert (statement in result) == ((requested == "启用") == (switch in {"enabled", "turned on"}))
+
+
+@pytest.mark.parametrize("condition", ["not enabled", "enabled or disabled", "optional"])
+async def test_only_and_an_unresolved_toggle_are_insufficient(condition):
+    source = f"Scan can only be used when pairing is {condition}."
+    result, _ = await show("Scan 有什么限制？", source, "设备 Scan 只能在启用配对时使用")
+    assert "启用配对" not in result

@@ -12,7 +12,11 @@ _STATE = re.compile(r"^([A-Za-z][A-Za-z0-9_ -]{1,60}?)\s*(?:表示|指的是|是
 _CAUTION = re.compile(r"(?:必须|须|务必)(?:非常|格外|特别)?(?:小心|谨慎)(?=。?$)")
 _ONLY = re.compile(r"\bonly (?:(?:be )?(?P<action>[a-z]+ed|sent) )?(?:when|if|for|on|with)\b", re.I)
 _NEGATIVE = re.compile(r"缺少|缺乏|缺失|并未|没有|不具备|无|未|没|不")
-_PRESENT = re.compile(r"当前(?:并未|没有|未)")
+_PRESENT = re.compile(r"(?:当前|目前|此时|暂时|现阶段)(?:并未|没有|未)")
+_TOGGLE = re.compile(
+    r"(?:只有在?|唯有在?|只(?:能)?在|仅(?:能)?在)(开启|启用|打开|关闭|禁用)([^，。]{1,32}?)时"
+)
+_SWITCH = re.compile(r"\b(enabled|disabled|turned on|turned off)\b", re.I)
 _NEGATIVE_SOURCE = re.compile(r"\b(?:not|no|never|without|cannot|lacks?)\b", re.I)
 _ACTIVITY = {
     "printing": "打印",
@@ -68,7 +72,7 @@ def wording(question, statement, source):
     if (now := _PRESENT.search(statement)) and (state := _STATE.match(statement)):
         if (
             state[1] not in question
-            or statement.count("当前") != 1
+            or len(_PRESENT.findall(statement)) != 1
             or re.search(
                 r"现场|本次|本轮|这台|我们|你们|该实例|实际|日志|监控|现在|从未|不会|并非",
                 statement,
@@ -91,7 +95,7 @@ def wording(question, statement, source):
                 )
                 and not re.search(r"\b(?:if|unless|except|or|may|might)\b", sentence, re.I)
             ):
-                return statement[: now.start()] + "此时" + statement[now.start() + 2 :]
+                return statement.replace("当前", "此时", 1)
         return None
     if (
         _CAUTION.search(statement)
@@ -112,8 +116,35 @@ def wording(question, statement, source):
     return statement
 
 
+def _toggle_condition(m, statement, source):
+    """An on/off prerequisite must have an explicit, unambiguous direction."""
+    subjects = set(_TERM.findall(statement[: m.start()]))
+    guard_terms = set(_TERM.findall(m[2]))
+    if not subjects and not guard_terms:
+        return None
+    enabled = m[1] in {"开启", "启用", "打开"}
+    matches = []
+    for sentence in _sentences(source):
+        only = _ONLY.search(sentence)
+        if not only or not subjects <= set(_TERM.findall(sentence[: only.start()])):
+            continue
+        condition = sentence[only.end() :]
+        switches = _SWITCH.findall(condition)
+        if (
+            not guard_terms <= set(_TERM.findall(condition))
+            or _NEGATIVE_SOURCE.search(sentence)
+            or re.search(r"\b(?:unless|except|or|and|example|provided)\b", sentence, re.I)
+            or len(switches) != 1
+        ):
+            return False
+        matches.append((switches[0].lower() in {"enabled", "turned on"}) == enabled)
+    return matches == [True]
+
+
 def necessary_condition(statement, source):
     """For technical names in both halves require a single, aligned condition."""
+    if toggle := _TOGGLE.search(statement):
+        return _toggle_condition(toggle, statement, source)
     claim = re.search(r"(?:只有|仅在|只在|唯有)([^。]{1,75}?)才", statement)
     if not claim:
         return None
