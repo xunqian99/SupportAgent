@@ -10,6 +10,7 @@ from . import (
     archive_readings,
     claim_binding,
     declaration_evidence,
+    document_windows,
     fact_relations,
     manual_clauses,
     manual_definitions,
@@ -51,7 +52,9 @@ DECLARATION_FORMAT = "support-grounded-v20"
 CLAUSE_FORMAT = "support-grounded-v21"
 SIGNATURE_FORMAT = "support-grounded-v22"
 REVIEWED_FORMAT = "support-grounded-v23"
-WITH_SIGNATURES = (SIGNATURE_FORMAT, REVIEWED_FORMAT)
+WINDOW_FORMAT = "support-grounded-v24"
+WITH_REVIEW = (REVIEWED_FORMAT, WINDOW_FORMAT)
+WITH_SIGNATURES = (SIGNATURE_FORMAT, *WITH_REVIEW)
 WITH_CLAUSES = (CLAUSE_FORMAT, *WITH_SIGNATURES)
 WITH_DECLARATIONS = (DECLARATION_FORMAT, *WITH_CLAUSES)
 WITH_CONTEXT = (CONTEXT_FORMAT, *WITH_DECLARATIONS)
@@ -502,14 +505,15 @@ class GroundedAnswer:
             intent=version in WITH_INTENT, bound=version in WITH_BINDING, boundaries=boundaries,
             contextual=version in WITH_CONTEXT, declarations=version in WITH_DECLARATIONS,
             clauses=version in WITH_CLAUSES, signatures=version in WITH_SIGNATURES,
-            reviewed=version == REVIEWED_FORMAT,
+            reviewed=version in WITH_REVIEW, windows=version == WINDOW_FORMAT,
         )
 
     def __init__(self, prompt, catalog, *, sourced=True, scoped=True, observed=True, coverage=True,
                  quality=False, planned=False, conditional=False, complete=False, indexed=False,
                  publish=False, fields=False, claims=False, manual=False, balanced=False, definitions=False,
                  semantic=False, relations=False, sections=False, intent=False, bound=False,
-                 contextual=False, declarations=False, clauses=False, signatures=False, reviewed=False, boundaries=()):
+                 contextual=False, declarations=False, clauses=False, signatures=False, reviewed=False,
+                 windows=False, boundaries=()):
         packet = json.loads(prompt)
         self.sourced = sourced
         self.scoped = sourced and scoped
@@ -560,9 +564,11 @@ class GroundedAnswer:
         self.clauses = self.declarations and clauses
         self.signatures = self.clauses and signatures
         self.reviewed = self.signatures and reviewed
+        self.windows = self.reviewed and windows
         self.confirmed_claims = 0
         self.gap_only = (
-            question_coverage.operational_gap(self.question, contextual=contextual, expanded=self.reviewed)
+            question_coverage.operational_gap(self.question, contextual=contextual, expanded=self.reviewed,
+                                              precise=self.windows)
             if self.bound and not self.response and not packet.get("confirmed_context")
             and (not contextual or packet.get("limits", {}).get("needs_observations") is True)
             and all(e.get("kind") == "document" for e in catalog)
@@ -571,7 +577,8 @@ class GroundedAnswer:
         self.boundaries = frozenset(boundaries)
         self.measurement = (
             question_coverage.measurement_advice(
-                self.question, occupancy=self.clauses, attempts=self.signatures, expanded=self.reviewed
+                self.question, occupancy=self.clauses, attempts=self.signatures, expanded=self.reviewed,
+                precise=self.windows
             )
             if self.declarations and self.gap_only else None
         )
@@ -995,12 +1002,7 @@ class GroundedAnswer:
             reserve += 1
         return len(self.emitted) + reserve >= MAX_RECORDS
 
-    def _confirmed(self, line):
-        match = reviewed_claims.selected(line, self.hints, self.entries, self.delivered)
-        if not match:
-            return None
-        key, number, statement, spans = match
-        source = "".join(s["quote"] for s in spans)
+    def _checked_statement(self, key, statement, source):
         title = self.delivered[key]["citation"].get("title")
         if (
             self._private(statement)
@@ -1018,10 +1020,43 @@ class GroundedAnswer:
             or not set(_COMPONENT.findall(statement.lower())) <= set(_COMPONENT.findall(source.lower()))
         ):
             return None
+        return True
+
+    def _confirmed(self, line):
+        match = reviewed_claims.selected(line, self.hints, self.entries, self.delivered)
+        if not match:
+            return None
+        key, number, statement, spans = match
+        if not self._checked_statement(key, statement, "".join(s["quote"] for s in spans)):
+            return None
         text = f"{statement} [{key}]。"
         self.witnesses.setdefault(text, [(key, span) for span in spans])
         self.confirmed_claims += 1
         return [key, number, statement], text
+
+    def _window(self, item):
+        if isinstance(item, tuple):
+            witnesses = document_windows.definition(item, self.entries, self.delivered, self.boundaries)
+            if not witnesses:
+                return None
+            source = "\n\n".join(s["quote"] for _, s in witnesses)
+            item = item[0]
+        elif (isinstance(item, list) and len(item) == 3 and isinstance(item[0], str)
+              and type(item[1]) is int and isinstance(item[2], str)):
+            table = document_windows.table_default(item, self.entries, self.delivered)
+            if not table:
+                return table
+            source, witnesses = table
+        else:
+            return None
+        key, _, statement = item
+        if (len(statement)>150 or reviewed_claims.unsafe(statement)
+                or not self._checked_statement(key,statement,source)):
+            return False
+        labels = "".join(f"[{k}]" for k in dict.fromkeys(k for k, _ in witnesses))
+        text = f"{statement} {labels}。"
+        self.witnesses.setdefault(text,witnesses)
+        return item, text
 
     def _accept(self, raw):
         line = raw.strip()
@@ -1074,7 +1109,13 @@ class GroundedAnswer:
         if self._reserve_for_evidence(item[0] if isinstance(item, tuple) else item):
             self._reject()
             return None
-        if self.reviewed and (confirmed := self._confirmed(line)):
+        window = self._window(item) if self.windows else None
+        if window is False:
+            self._reject()
+            return None
+        if window:
+            item, text = window
+        elif self.reviewed and (confirmed := self._confirmed(line)):
             item, text = confirmed
         elif isinstance(item, tuple):
             text = self._render_pair(item) or self._adjacent_definition(item) or self._separate_claims(item)

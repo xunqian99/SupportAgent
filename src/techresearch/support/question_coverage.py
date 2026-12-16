@@ -274,8 +274,10 @@ def assumes_record(text):
     )
 
 
-def operational_gap(question, *, contextual=False, expanded=False):
+def operational_gap(question, *, contextual=False, expanded=False, precise=False):
     """A question about actual measurements with explicitly missing observations."""
+    if precise:
+        question = re.sub(r"(?:只|仅)(?:拿到|收到|提供了?|看过|给了?|能看到|参考|依据)", "只有", question)
     if not re.search(
         r"(?:仅凭|只凭|光靠|只靠|只给|只有|只看|仅有|仅根据|单靠).{0,28}"
         r"(?:手册|指南|文档|说明|教程|配置|资料)|只知道|仅知道|"
@@ -296,6 +298,8 @@ def operational_gap(question, *, contextual=False, expanded=False):
         re.sub(r"过去(?:一|两|几)?(?:周|月|天)", "上周", question) if expanded else question,
     ):
         return ""
+    if precise and re.search(r"率|比例|均值|平均|总耗时|耗时分布|时长分布", question):
+        return "无法仅凭现有资料确定所问时段的实际统计值"
     if re.search(r"(?:编号|清单|名单)", question) and re.search(r"数量|总数|多少", question):
         return "无法仅凭现有资料确认具体清单和实际数量"
     if re.search(
@@ -337,7 +341,7 @@ def _measurement_only(question, *, followups=False):
     return True
 
 
-def needs_observations(state, *, followups=False, expanded=False):
+def needs_observations(state, *, followups=False, expanded=False, precise=False):
     """A restrictive answer is appropriate only for a standalone measurement request."""
     question = state["question"]
     if state.get("confirmed_context") or state.get("provided_evidence") is not None:
@@ -352,7 +356,9 @@ def needs_observations(state, *, followups=False, expanded=False):
     inquiry = question
     if expanded and re.search(r"(?:超过|超出|大于|长于|少于|低于)[零一二两三四五六七八九十百千\d]+(?:毫秒|秒|分钟|小时|天)", question):
         inquiry = re.sub(r"列出", "哪些", question)
-    if not operational_gap(question, contextual=True, expanded=expanded) or not _measurement_only(
+    if precise:
+        inquiry = re.sub(r"排查|核验|复核|查证|调查|确认|取证", "验证", inquiry)
+    if not operational_gap(question, contextual=True, expanded=expanded, precise=precise) or not _measurement_only(
         inquiry, followups=followups
     ):
         return False
@@ -389,8 +395,21 @@ _REPEATED = re.compile(r"重试|重发|重传|重投|重新提交|重新发送|�
 _TIMEOUT = re.compile(r"超时|未(?:获|收到)?确认|没(?:有)?收到确认|未应答|无响应")
 
 
-def measurement_advice(question, *, occupancy=False, attempts=False, expanded=False):
+def measurement_advice(question, *, occupancy=False, attempts=False, expanded=False, precise=False):
     """Checks for an explicitly unobserved outcome. Never infer a value or an event."""
+    if precise and re.search(r"失败率|成功率|错误率|命中率|超时率|拒绝率", question):
+        outcome = re.search(r"(失败|成功|错误|命中|超时|拒绝)率", question)[1]
+        return (
+            "核对同一环境和时间窗内每笔原始请求的标识与实际结果，区分重试尝试和最终结果，按所问口径去重",
+            f"核对{outcome}请求数，除以同口径的总请求数，排除零分母并单列结果缺失的记录",
+        )
+    if precise and re.search(r"断开|中断|断连|断线|关闭",question) and re.search(
+        r"主动|发起|哪一端|哪一方|对端|原因",question
+    ):
+        return (
+            "核对同一环境和所问时段内两端的原始日志，按连接或会话标识配对双方的关闭事件，对齐时钟与时间戳",
+            "核对双方记录的关闭原因、发起方与接收方，排除网络故障或超时后列出符合条件的对象，证据不足的单列",
+        )
     if expanded and "平均" in question and re.search("耗时|时间|时长|多久", question):
         return (
             "核对同一时窗各对象的原始起止记录和标识，按相同口径汇总总耗时与调用次数，若用累计值则先检查重置并计算起止差值",

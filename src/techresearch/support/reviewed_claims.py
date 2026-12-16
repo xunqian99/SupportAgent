@@ -18,6 +18,10 @@ _UNSAFE = re.compile(
 )
 
 
+def unsafe(statement):
+    return bool(_UNSAFE.search(statement))
+
+
 def selected(line, brief, entries, delivered):
     """Return only the actual streamed claim and its verified evidence, never the outline text."""
     if not isinstance(brief, dict) or not (match := _LABELS.fullmatch(line)):

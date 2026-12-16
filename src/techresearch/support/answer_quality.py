@@ -71,11 +71,68 @@ def supported_claim(question, statement, title, quote):
     return True
 
 
-def neighbors(observations, remaining):
+_IDENTIFIER = re.compile(r"(?<![\w-])(?:--?)?[a-zA-Z][a-zA-Z0-9_-]{2,70}(?![\w-])", re.ASCII)
+_WINDOW = 2000
+
+
+def _names(question):
+    return {m[0].lower() for m in _IDENTIFIER.finditer(question) if len(m[0]) >= 4 or "_" in m[0]}
+
+
+def _rank(text, names):
+    if not names or not isinstance(text, str):
+        return (0, 0, 0)
+    found = _names(text) & names
+    headings = set()
+    for line in text.splitlines():
+        match = _IDENTIFIER.match(line)
+        if match and match[0].lower() in found:
+            headings.add(match[0].lower())
+    return len(headings), len(found), sum(map(len, found))
+
+
+def focus_hit(hit, question):
+    """Select once per original question, before both the catalog and public event truncate."""
+    citation = hit.get("citation") if isinstance(hit, dict) else None
+    if not isinstance(citation, dict):
+        return hit
+    text = citation.get("quote")
+    start, end = citation.get("start"), citation.get("end")
+    if (
+        not isinstance(text, str) or len(text) <= _WINDOW
+        or type(start) is not int or type(end) is not int or start < 0 or end-start != len(text)
+        or hit.get("text") != text or hit.get("start") != start or hit.get("end") != end
+    ):
+        return hit
+    names = _names(question)
+    matches = [m for m in _IDENTIFIER.finditer(text) if m[0].lower() in names]
+    if not matches or matches[-1].end() + 300 <= _WINDOW:
+        return hit
+    offsets = {0, len(text) - _WINDOW}
+    for match in matches[:32]:
+        pos = max(0, match.start()-320)
+        offsets.add(min(len(text)-_WINDOW, text.rfind("\n", 0, pos)+1))
+
+    def score(offset):
+        stop = offset + _WINDOW
+        # Preserve an explanation after the name even if the identifier itself fits.
+        complete = text[offset:stop if stop == len(text) else stop-300]
+        return _rank(complete, names), _rank(text[offset:stop], names), -offset
+
+    offset = max(offsets, key=score)
+    if not offset:
+        return hit
+    quote = text[offset:offset+_WINDOW]
+    bounds = {"start": start+offset, "end": start+offset+len(quote)}
+    return {**hit, "text": quote, **bounds, "citation": {**citation, "quote": quote, **bounds}}
+
+
+def neighbors(observations, remaining, *, question=""):
     """Seeds are obtained only from previously returned, local document identities."""
     if remaining <= 0:
         return None
     unique = {}
+    names = _names(question)
     for item in observations:
         if item.get("kind") != "retrieval":
             return None
@@ -86,10 +143,10 @@ def neighbors(observations, remaining):
             pair = citation.get("source_version_id"), citation.get("chunk_id")
             if not all(isinstance(v, str) and v for v in pair):
                 return None
-            unique[pair] = None
+            unique[pair] = _rank(citation.get("quote"), names)
     if not unique:
         return None
-    return {"seeds": list(unique), "limit": min(remaining, 8)}
+    return {"seeds": sorted(unique, key=unique.get, reverse=True), "limit": min(remaining, 8)}
 
 
 _CONDITIONAL = re.compile(

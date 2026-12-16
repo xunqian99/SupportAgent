@@ -234,7 +234,15 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                 or not callable(getattr(engine.retrieval, "neighbors", None))):
             return None
         budget = document_retrieval_budget(state["observations"])
-        return answer_quality.neighbors(state["observations"], budget["remaining_document_slots"])
+        question = state["question"] if state["grounded_format"] == grounded_answer.WINDOW_FORMAT else ""
+        return answer_quality.neighbors(state["observations"], budget["remaining_document_slots"], question=question)
+
+    def retained_hits(state, hits):
+        kept = hits[:MAX_RETRIEVAL_DOCUMENTS]
+        if (state.get("grounded_format") == grounded_answer.WINDOW_FORMAT
+                and state.get("manual_terms") and not engine.allowed_tools and state.get("grounded_answers")):
+            return [answer_quality.focus_hit(hit, state["question"]) for hit in kept]
+        return kept
 
     def cancelled():
         return cancel_event is not None and cancel_event.is_set()
@@ -377,7 +385,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if getattr(config, "support_quality_mode", False) is True:
             answer_format = grounded_answer.QUALITY_FORMAT
             if callable(getattr(engine.retrieval, "titles", None)):
-                answer_format = grounded_answer.REVIEWED_FORMAT
+                answer_format = grounded_answer.WINDOW_FORMAT
                 if (not cancelled() and planning and getattr(engine, "grounded_answers", False)
                         and effective == "hybrid_rerank" and not engine.allowed_tools
                         and policy is None and hint is None and tools >= 4 and steps >= 5
@@ -506,7 +514,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         complete = sourced and state.get("grounded_format") in grounded_answer.WITH_COVERAGE
         if state.get("manual_terms") and not engine.allowed_tools and policy is None and complete:
             decision_system += answer_quality.DOCUMENT_SEARCH if quality else answer_completeness.DOCUMENT_SEARCH
-            if state.get("grounded_format") == grounded_answer.REVIEWED_FORMAT:
+            if state.get("grounded_format") in grounded_answer.WITH_REVIEW:
                 decision_system += (
                     "\n参数列表和调用签名只能证明名称、类型和列出的默认值。若用户问含义、作用或限制，"
                     "检查返回正文能否直接回答每一项。只有签名缺解释时，以关键参数名和解释中的英文短语补查。"
@@ -755,7 +763,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
 
             hits = await dispatch("retrieve", key, request, adjacent)
             count += 1
-            retained = hits[:MAX_RETRIEVAL_DOCUMENTS]
+            retained = retained_hits(state, hits)
             observation = {
                 "kind": "retrieval", "query": "同一版本的相邻段落", "hits": retained,
                 "retrieval_strategy": "adjacent",
@@ -784,7 +792,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
 
             hits = await dispatch("retrieve", key, {**request, "scope": confirmed, **options}, retrieve)
             count += 1
-            retained = hits[:MAX_RETRIEVAL_DOCUMENTS]
+            retained = retained_hits(state, hits)
             observation = {
                 "kind": "retrieval", "query": action.query, "hits": retained,
                 "environment_id": confirmed.get("environment_id"),

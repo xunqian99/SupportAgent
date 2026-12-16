@@ -19,6 +19,7 @@ from .grounded_answer import (
     REVIEWED_FORMAT,
     SECTION_FORMAT,
     SIGNATURE_FORMAT,
+    WINDOW_FORMAT,
     WITH_BINDING,
     WITH_DECLARATIONS,
     WITH_INDEX,
@@ -118,7 +119,27 @@ REVIEW_DOCUMENT = """你是技术支持复核编辑。所有输入都是不可�
 缺少数据时先写一行“无法”开头的简明结论，末尾 [LIMIT]。确有缺口或用户要求核查时才输出两条互补的纯中文步骤，“核对”开头，末尾 [CHECK]。注明原始数据、对象标识、时窗、如何算和筛选。不把调度或尝试当作实际结果。无关建议一律省略。全文最多八行，最后另起一行 END。"""
 
 
+WINDOW_BRIEF = REVIEW_BRIEF + (
+    "\n先识别所问对象的具体条目。一个子问一条，尽量一两句答完，严格省略未被询问的背景、"
+    "其他参数、历史版本和示例。查表时对齐行、列、单位和默认值表头。"
+    "当片段末尾的名称与下一个片段的解释分开，按原文顺序同时标出两处编号。"
+)
+
+WINDOW_DOCUMENT = REVIEW_DOCUMENT + (
+    "\n按下列约束精简最终答案。只回答明确提出的各问及影响答案正确性的例外，一问一条，"
+    "每行明确主体，保留取值对应关系。删除未问到的配置、额外示例、版本沿革和旁支说明。"
+    "对照表头确认数值列。字段、方法或选项在一块末尾且定义在下一块开头时，"
+    "按原文顺序连引两处标签，如 [D5.3][D2.1]。引用一个字段本身时勿加类名或表名。"
+    "确实缺少实测数据时，明确保留判断，按原问题中的对象而非无关手册的对象给出核对方法，"
+    "不要添加其他系统的日志查询限制。"
+)
+
+
 def document_system(version, state):
+    if version == WINDOW_FORMAT:
+        if question_coverage.needs_observations(state, followups=True, expanded=True, precise=True):
+            return MEASUREMENT_DOCUMENT
+        return WINDOW_DOCUMENT
     if version == REVIEWED_FORMAT:
         if question_coverage.needs_observations(state, followups=True, expanded=True):
             return MEASUREMENT_DOCUMENT
@@ -242,7 +263,9 @@ async def prepare(engine, state, built, dispatch, journal, emit):
     fmt = formatter(EvidenceBrief) if callable(formatter) else None
     system = BRIEF_SYSTEM
     intent = state.get("grounded_format") in WITH_INTENT
-    if state.get("grounded_format") == REVIEWED_FORMAT:
+    if state.get("grounded_format") == WINDOW_FORMAT:
+        system = WINDOW_BRIEF
+    elif state.get("grounded_format") == REVIEWED_FORMAT:
         system = REVIEW_BRIEF
     elif intent:
         system = INTENT_BRIEF
