@@ -24,9 +24,22 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def verify(base):
-    package = base / "semantic-holdout-20-1215"
-    frozen = json.loads(MANIFEST.read_bytes())
+def verify(base, *, batch="semantic"):
+    name, manifest, history = {
+        "semantic": ("semantic-holdout-20-1215", MANIFEST, ()),
+        "intent": (
+            "intent-holdout-20-1216",
+            ROOT / "docs/answer-quality-intent-holdout.json",
+            ("relations-blind-20-1216",),
+        ),
+        "bound": (
+            "bound-holdout-20-1216",
+            ROOT / "docs/answer-quality-bound-holdout.json",
+            ("relations-blind-20-1216", "intent-blind-20-1216"),
+        ),
+    }[batch]
+    package = base / name
+    frozen = json.loads(manifest.read_bytes())
     require(frozen == json.loads((package / "manifest.json").read_bytes()), "manifest changed")
 
     def read_sealed(name):
@@ -44,8 +57,8 @@ def verify(base):
     )
     known = [
         json.loads(path.read_bytes())["compose_inputs"][0]["question"]
-        for batch in ("definitions-60-1215", "definitions-extra-12-1215")
-        for path in sorted((base / batch / "answers").glob("*.json"))
+        for prior in ("definitions-60-1215", "definitions-extra-12-1215", *history)
+        for path in sorted((base / prior / "answers").glob("*.json"))
     ]
     encoded = (json.dumps(known, indent=2, ensure_ascii=False) + "\n").encode()
     require(sha(encoded) == frozen["known_questions_sha256"], "known questions changed")
@@ -82,4 +95,6 @@ def verify(base):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base", type=Path, default=ROOT / "artifacts/support-agent/S6")
-    print(verify(parser.parse_args().base))
+    parser.add_argument("--batch", choices=["semantic", "intent", "bound"], default="semantic")
+    args = parser.parse_args()
+    print(verify(args.base, batch=args.batch))
