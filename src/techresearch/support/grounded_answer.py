@@ -59,7 +59,9 @@ PLAN_FORMAT = "support-grounded-v25"
 FIELD_FORMAT = "support-grounded-v26"
 ANCHOR_FORMAT = "support-grounded-v27"
 QUOTE_FORMAT = "support-grounded-v28"
-WITH_ANCHORS = (ANCHOR_FORMAT, QUOTE_FORMAT)
+METRIC_FORMAT = "support-grounded-v29"
+WITH_QUOTES = (QUOTE_FORMAT, METRIC_FORMAT)
+WITH_ANCHORS = (ANCHOR_FORMAT, *WITH_QUOTES)
 WITH_FIELDS_REVIEW = (FIELD_FORMAT, *WITH_ANCHORS)
 WITH_PLAN = (PLAN_FORMAT, *WITH_FIELDS_REVIEW)
 WITH_WINDOWS = (WINDOW_FORMAT, *WITH_PLAN)
@@ -516,7 +518,8 @@ class GroundedAnswer:
             contextual=version in WITH_CONTEXT, declarations=version in WITH_DECLARATIONS,
             clauses=version in WITH_CLAUSES, signatures=version in WITH_SIGNATURES,
             reviewed=version in WITH_REVIEW, windows=version in WITH_WINDOWS, plan=version in WITH_PLAN,
-            field_rows=version in WITH_FIELDS_REVIEW, anchors=version in WITH_ANCHORS, quotes=version == QUOTE_FORMAT,
+            field_rows=version in WITH_FIELDS_REVIEW, anchors=version in WITH_ANCHORS,
+            quotes=version in WITH_QUOTES, metrics=version == METRIC_FORMAT,
         )
 
     def __init__(self, prompt, catalog, *, sourced=True, scoped=True, observed=True, coverage=True,
@@ -524,7 +527,8 @@ class GroundedAnswer:
                  publish=False, fields=False, claims=False, manual=False, balanced=False, definitions=False,
                  semantic=False, relations=False, sections=False, intent=False, bound=False,
                  contextual=False, declarations=False, clauses=False, signatures=False, reviewed=False,
-                 windows=False, plan=False, field_rows=False, anchors=False, quotes=False, boundaries=()):
+                 windows=False, plan=False, field_rows=False, anchors=False, quotes=False,
+                 metrics=False, boundaries=()):
         packet = json.loads(prompt)
         self.sourced = sourced
         self.scoped = sourced and scoped
@@ -580,11 +584,13 @@ class GroundedAnswer:
         self.field_rows = self.plan and field_rows
         self.anchors = self.field_rows and anchors
         self.verified_quotes = self.anchors and quotes
+        self.metrics = self.verified_quotes and metrics
         self.confirmed_claims = 0
         self.gap_only = (
             question_coverage.operational_gap(self.question, contextual=contextual, expanded=self.reviewed,
                                               precise=self.windows, plan=self.plan, statistics=self.field_rows,
-                                              groups=self.anchors, outcomes=self.verified_quotes)
+                                              groups=self.anchors, outcomes=self.verified_quotes,
+                                              metrics=self.metrics)
             if self.bound and not self.response and not packet.get("confirmed_context")
             and (not contextual or packet.get("limits", {}).get("needs_observations") is True)
             and all(e.get("kind") == "document" for e in catalog)
@@ -1093,7 +1099,9 @@ class GroundedAnswer:
         return item, text
 
     def _recover_declaration(self, item):
-        result = declaration_review.recover(item, self.entries, self.delivered, self.hints, self.question)
+        result = declaration_review.recover(
+            item, self.entries, self.delivered, self.hints, self.question, metrics=self.metrics
+        )
         if not result:
             return None
         target, source, spans = result
@@ -1174,6 +1182,8 @@ class GroundedAnswer:
             return None
         if window:
             item, text = window
+            if self.metrics and self.manual_count == 0 and not self.diagnostic:
+                self.confirmed_claims += 1
         elif self.reviewed and (confirmed := self._confirmed(line)):
             item, text = confirmed
         elif isinstance(item, tuple):
@@ -1223,6 +1233,8 @@ class GroundedAnswer:
                 text = self._render(shorter)
         if self.anchors and not text and (review := self._recover_declaration(selection)):
             item, text = review
+            if self.metrics:
+                self.confirmed_claims += 1
         if self.verified_quotes and not text and (literal := self._quote_instead(line, selection)):
             item, text = literal
         if not text:

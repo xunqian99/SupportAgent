@@ -44,7 +44,30 @@ def _normalize(statement, source, name, question):
     return statement.rstrip(" 。")
 
 
-def recover(item, entries, sent, brief, question):
+_TIME_DECLARATION = re.compile(
+    r"(?i)\A[a-z][a-z0-9_]{1,70}[ \t]*¶\s+"
+    r"(?:Added in version [0-9.]+\s+)?Default:\s*(?P<value>\d{1,8}(?:\.\d{1,6})?)\.?\s+"
+    r"(?:the\s+)?(?:default\s+)?(?:time|timeout|delay|period|duration|interval|limit|wait time)"
+    r"\s+in\s+(?P<unit>milliseconds?|seconds?|minutes?|hours?|days?)\b"
+)
+
+
+def _time_source(anchor, statement, name, question):
+    """Attach a separated unit only to the unqualified default it defines."""
+    match = _TIME_DECLARATION.match(anchor)
+    if not match or len(re.findall(r"(?i)\bDefault:", anchor)) != 1:
+        return None
+    requested = {s for s in _WORD.findall(question) if "_" in s}
+    if name not in _WORD.findall(statement) and requested != {name}:
+        return None
+    if re.search(r"\b(?:only if|except|unless|example)\b", anchor, re.I):
+        return None
+    # Only the comparison representation changes. Spans retain the exact source.
+    end = match.end("value")
+    return anchor[:end] + " " + match["unit"] + ".\n\n" + anchor[end:].lstrip(". \n\r")
+
+
+def recover(item, entries, sent, brief, question, *, metrics=False):
     """Walk only a contiguous run of at most two original, verified passages."""
     parts = item if isinstance(item, tuple) else (item,)
     if not all(
@@ -91,8 +114,9 @@ def recover(item, entries, sent, brief, question):
         if end <= bounds[-1][0] or m.start() >= bounds[-1][1]:
             continue
         anchor = text[m.start() : end]
+        timed = _time_source(anchor, claim, name, question) if metrics else None
         types = _TYPE.findall(claim)
-        if name not in _WORD.findall(claim) and not (
+        if not timed and name not in _WORD.findall(claim) and not (
             (len(parts) == 2 or types) and set(_WORD.findall(claim)) & set(_WORD.findall(anchor))
         ):
             continue
@@ -109,7 +133,7 @@ def recover(item, entries, sent, brief, question):
                 for a, b in bounds
                 if b > m.start() and a < end
             ]
-            check = _BOUND_TIME.sub(lambda m: f"Default: {m[1]} {m[2]}. " + m[0], anchor, count=1)
+            check = timed or _BOUND_TIME.sub(lambda m: f"Default: {m[1]} {m[2]}. " + m[0], anchor, count=1)
             # A qualified element and its short name may both appear in a type explanation.
             for declared in types:
                 if leaf := re.search(r"\.([A-Z]\w*)\]+\Z", declared):

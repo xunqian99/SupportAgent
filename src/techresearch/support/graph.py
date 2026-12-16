@@ -387,11 +387,11 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if getattr(config, "support_quality_mode", False) is True:
             answer_format = grounded_answer.QUALITY_FORMAT
             if callable(getattr(engine.retrieval, "titles", None)):
-                answer_format = grounded_answer.QUOTE_FORMAT
+                answer_format = grounded_answer.METRIC_FORMAT
                 observation_plan = (
                     planning and getattr(engine, "grounded_answers", False)
                     and not engine.allowed_tools and policy is None and source_queries.standalone(state)
-                    and evidence_brief.document_system(answer_format,state) == evidence_brief.AUDIT_PLAN
+                    and evidence_brief.document_system(answer_format,state) == evidence_brief.METRIC_PLAN
                 )
                 if (not cancelled() and planning and getattr(engine, "grounded_answers", False)
                         and effective == "hybrid_rerank" and not engine.allowed_tools
@@ -1017,7 +1017,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if (grounded and answer_format in grounded_answer.WITH_CONTEXT
                 and compose_system in (evidence_brief.GAP_DOCUMENT, evidence_brief.MEASUREMENT_DOCUMENT,
                                        evidence_brief.OBSERVATION_PLAN, evidence_brief.STATISTICAL_PLAN,
-                                       evidence_brief.CHECK_PLAN, evidence_brief.AUDIT_PLAN)):
+                                       evidence_brief.CHECK_PLAN, evidence_brief.AUDIT_PLAN,
+                                       evidence_brief.METRIC_PLAN)):
             # Bind the pre-trimming decision to the compose request, not the model's brief.
             inputs["limits"]["needs_observations"] = True
         boundaries = set()

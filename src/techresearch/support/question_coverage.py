@@ -284,8 +284,22 @@ def check_method(text):
     return re.sub(r"(?:并说明|另说明|单独说明|单列说明)(?=[，。]|$)", "并单列", text)
 
 
+def _observation_intent(question):
+    """Normalize the intent for routing only. Preserve quantities and independent manual requests."""
+    question = re.sub(r"(?:单|仅|只|光)(?:依靠|根据|依据|凭借|凭|靠|看|用|有|读)", "仅凭", question)
+    question = re.sub(r"昨[天日]?(?:上午|下午|晚上|夜里)|昨夜|前晚|本月|本季度|过去一周|上个?月|这几天", "昨天", question)
+    question = re.sub(
+        r"中位(?!数)|均值|累计值|差值|变化量|次数|件数|人数|总额|分布|增幅|增量|"
+        r"(?<!\w)P\d{1,2}(?:\.\d+)?(?!\d)",
+        "多少", question, flags=re.I,
+    )
+    return question
+
+
 def operational_gap(question, *, contextual=False, expanded=False, precise=False, plan=False,
-                    statistics=False, groups=False, outcomes=False):
+                    statistics=False, groups=False, outcomes=False, metrics=False):
+    if metrics:
+        question = _observation_intent(question)
     """A question about actual measurements with explicitly missing observations."""
     if outcomes:
         question = re.sub(r"前天|前日|前一周|上个星期|近几日|前一日", "昨天",question)
@@ -365,7 +379,7 @@ def _measurement_only(question, *, followups=False):
 
 
 def needs_observations(state, *, followups=False, expanded=False, precise=False, plan=False,
-                       statistics=False, groups=False, outcomes=False):
+                       statistics=False, groups=False, outcomes=False, metrics=False):
     """A restrictive answer is appropriate only for a standalone measurement request."""
     question = state["question"]
     if state.get("confirmed_context") or state.get("provided_evidence") is not None:
@@ -391,8 +405,16 @@ def needs_observations(state, *, followups=False, expanded=False, precise=False,
     if groups:
         inquiry = inquiry.replace("请求", "调用")
         inquiry = re.sub(r"(?:哪[批家台个种]|比例|最大|最高|最低|数量|排名)", "多少", inquiry)
+    if metrics:
+        inquiry = _observation_intent(inquiry)
+        inquiry = re.sub(
+            r"(?<![^，。！？!?；;\n])(?:我|要|该|应该|具体|可以|还|能){0,3}(?:如何|怎么|怎样)(?:来)?"
+            r"(?:查|测|测量|查验|计算|核算|确认|判断|验证|核实|核对|复核|统计|查证)(?:呢)?"
+            r"(?=$|[，。！？!?；;\n])", "验证", inquiry,
+        )
     if not operational_gap(question, contextual=True, expanded=expanded, precise=precise,
-                           plan=plan, statistics=statistics, groups=groups, outcomes=outcomes) or not _measurement_only(
+                           plan=plan, statistics=statistics, groups=groups, outcomes=outcomes,
+                           metrics=metrics) or not _measurement_only(
         inquiry, followups=followups
     ):
         return False
