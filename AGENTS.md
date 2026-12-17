@@ -1,8 +1,14 @@
-# 当前执行状态（2026-12-03）
+# SupportAgent 新对话必读
 
-项目仅本 research-agent，不改上级旧项目。此目录没有 Git 仓库。当前目标涵盖多轮引用、真实 Agent、真实浏览器、原 60 题评测、干净部署和统一文档。用户已授权直接调用真实模型，实际调用使用隔离配置。正式评测须有真人签署。
+每次新对话开始处理 SupportAgent 时，先读 [阶段报告](docs/SUPPORT_AGENT_STAGE_REPORT.md)，再结合用户当前需求和仓库状态继续工作。成果和卡点集中在这份报告中。
 
-### 当前执行交接
+- [已取得的成果](docs/SUPPORT_AGENT_STAGE_REPORT.md#一已经实现的能力)和[实验结论](docs/SUPPORT_AGENT_STAGE_REPORT.md#二三组实验分别证明了什么)记录已实现的功能、实测版本、样本量和结论边界。
+- [卡点与优先级](docs/SUPPORT_AGENT_STAGE_REPORT.md#三卡点与优先级)列出尚未解决的问题、已做的修复和待验证事项。区分离线回放与真实模型实测。
+- 涉及准确率或泛化能力时，核对[评测体系](docs/SUPPORT_AGENT_STAGE_REPORT.md#四评测体系)及[题库与运行记录清单](docs/SUPPORT_AGENT_EVAL_INVENTORY.md)。需要实现细节时查阅 [RAG 质量记录](docs/RAG_QUALITY.md)。
+
+项目 Git 根目录是 `research-agent/`，不改上级旧项目。下方旧记录中的进程、版本、预算和调用授权仅描述当时情况。付费调用以用户当前有效的授权为准。实际调用使用隔离配置，正式评测须有真人签署。
+
+## 历史交接（2026-12-03）
 
 截至 12 月 3 日，当前代码为 context v25 / graph v15（源码树 97 份 `.py` SHA-256 `24c5bb69c75400c681d52a9cb8ede7903499b51a24e7d4a7737d2dedc96225cf`）。v25/v15 完整回归 4654 passed、18 skipped、5 warnings、5 subtests，Ruff 检查全部通过。只读配置 `B07-v25-context-config-second` 绑定当前 97 份源码与 36 源 1149 片段（`config_sha256` `f6d464ac...`）。真实 Agent 批次 `B07-L6p-qwen4-v25-context-second` 完成三轮和 F00–F04 共 8/8 机械取证（71 次供应商尝试、476207 tokens、0 unknown、7 资源+卷全清）与 8/8 独立逐句复核：F03 解释 HTTP 503 `storage_unavailable` 与先前 `result.write_committed` 并存原因，F04 纳入用户 `failed/downstream_timeout` 响应并交代业务行独立核验，第三轮清除发布不确定句误附的 `[O2]`。浏览器第四批 `output/playwright/support-v25-context-lab-fourth` 通过五次真实流程（`passed_five_execution_browser_mechanics`、`server_authority_passed=true`、`registered_queue_evidence_passed=true`、Lab 资源全清）、`B07-v25-browser-report-bytes-fourth.json` 7/7 导出字节核对与 5/5 逐句语义复核：Lab 明确给出 `GET /tasks/{task_id}` `[D1]`，重试保留固定原题、直接引用 `result_expires` `[D9]` 并收窄 `celery.backend_cleanup`/`celery beat`/适用后端条件。
 
