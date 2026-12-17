@@ -399,8 +399,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         titles = []
         faq_match = {}
         if semantic:
-            answer_format = (grounded_answer.RAG_FORMAT if config.support_rag_pipeline == "semantic_v1"
-                             else grounded_answer.RAG_V2_FORMAT)
+            answer_format = semantic_rag.PIPELINES[config.support_rag_pipeline]
             if not cancelled() and tools:
                 faq_match = await semantic_rag.faq_lookup(engine, state)
             if not cancelled() and not faq_match.get("hit") and callable(getattr(engine.retrieval, "titles", None)):
@@ -905,7 +904,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                 "tool_name": action.tool_name, "status": result.get("status"),
             }}
         observation.update(observation_id=str(uuid4()), captured_at=datetime.now(UTC).isoformat())
-        if state.get("grounded_format") == grounded_answer.RAG_V2_FORMAT and observation["kind"] == "retrieval":
+        if state.get("grounded_format") in semantic_rag.DOCUMENT_PROMPTS and observation["kind"] == "retrieval":
             rag_policy.fit_observation(observation)
             retained = observation["hits"]
             context_count = sum("context_for" in hit for hit in retained)
@@ -1071,8 +1070,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                 compose_system = answer_completeness.system(diagnostic)
             elif scoped:
                 compose_system = answer_scope.scoped_system(diagnostic)
-            elif answer_format == grounded_answer.RAG_V2_FORMAT:
-                compose_system = semantic_rag.DOCUMENT
+            elif answer_format in semantic_rag.DOCUMENT_PROMPTS:
+                compose_system = semantic_rag.DOCUMENT_PROMPTS[answer_format]
             elif sourced:
                 compose_system = grounded_answer.sourced_system(diagnostic)
             elif numbered:
@@ -1111,7 +1110,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             catalog().build_with_audit, state["observations"], state["confirmed_context"],
             **({"boundaries": boundaries} if section_context else {}),
         )
-        if grounded and answer_format == grounded_answer.RAG_V2_FORMAT:
+        if grounded and answer_format in semantic_rag.DOCUMENT_PROMPTS:
             built = rag_policy.compose_context(builder, inputs, entries, state["rag_plan"], engine.evidence_assessor)
         else:
             built = builder.build_compose(**inputs, evidence_catalog=entries, numbered_passages=numbered)

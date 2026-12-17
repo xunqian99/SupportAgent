@@ -65,7 +65,8 @@ LOCAL_FORMAT = "support-grounded-v31"
 AGGREGATE_FORMAT = "support-grounded-v32"
 RAG_FORMAT = "support-rag-v1"
 RAG_V2_FORMAT = "support-rag-v2"
-RAG_FORMATS = (RAG_FORMAT, RAG_V2_FORMAT)
+RAG_V3_FORMAT = "support-rag-v3"
+RAG_FORMATS = (RAG_FORMAT, RAG_V2_FORMAT, RAG_V3_FORMAT)
 WITH_LOCAL = (LOCAL_FORMAT, AGGREGATE_FORMAT)
 WITH_STEPS = (STEP_FORMAT, *WITH_LOCAL)
 WITH_METRICS = (METRIC_FORMAT, *WITH_STEPS)
@@ -526,6 +527,10 @@ class GroundedAnswer:
     @classmethod
     def from_format(cls, prompt, catalog, version, *, boundaries=()):
         """Use the checkpoint's contract for both live rendering and offline replay."""
+        if version == RAG_V3_FORMAT:
+            from .rag_publication import DocumentAnswer
+
+            return DocumentAnswer(prompt, catalog, sourced=True, scoped=False)
         if version == RAG_V2_FORMAT:
             from .rag_answer import RagAnswer
 
@@ -1549,6 +1554,10 @@ class GroundedAnswer:
                 self.has_evidence = True
                 yield prefix + text
 
+    def _flush_records(self):
+        """Streaming protocols with a pending validated record can publish it at EOF."""
+        return None
+
     async def stream(self, source):
         # A rejected or overlong line must never be treated as the start of the next record.
         iterator = source.__aiter__()
@@ -1575,6 +1584,8 @@ class GroundedAnswer:
                         buffer = ""
                         discard = False
             if not discard and (text := self._accept(buffer)):
+                yield text
+            if text := self._flush_records():
                 yield text
             if not self.terminal:
                 self._reject()

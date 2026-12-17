@@ -9,7 +9,7 @@ from .agent import AgentAction
 from .checkpoints import request_hash
 from .citation_format import reference_ids
 from .context_budget import ContextBudgetError, ContextBuilder
-from .grounded_answer import RAG_V2_FORMAT
+from .grounded_answer import RAG_FORMAT, RAG_V2_FORMAT, RAG_V3_FORMAT
 from .rag_policy import _CREDENTIAL, checked_labels, ranked_limit
 from .rag_policy import RetrievalPlan as PlanV1
 
@@ -40,6 +40,22 @@ limits.evidence_requirements 是待核实的要点，按问题需要逐项覆盖
 文档不能证明实际运行状态。不要输出内部字段、网址、凭据或推理。无需凑条数，最后单起一行写 END。"""
 
 
+PIPELINES = {"semantic": RAG_V3_FORMAT, "semantic_v2": RAG_V2_FORMAT, "semantic_v1": RAG_FORMAT}
+DOCUMENT_PROMPTS = {
+    RAG_V2_FORMAT: DOCUMENT,
+    RAG_V3_FORMAT: DOCUMENT + """
+范围只取用户明确询问的事项。逐项给出最短完整答案，先答全部要点再结束。省略额外教程、未问的默认值和部署建议。
+不要把例子、可选项或推荐做法说成必要条件。只对所问内容缺证的部分说明限制，无需声明无法查询未问的现场状态。
+一行只说一个可验证的事实。优先标最直接的一个出处。需结合两个段落时，主依据在前，第二处只补充同一对象。
+数字和条件要与所属对象一起引用，不同对象分行表达。保留代码字面量原有大小写。""",
+}
+FOCUSED_PLANNING = PLANNING + """
+只提取问题明确要求的要点，不在要点中预填结论或加入额外主题。
+对 missing，missing_evidence 只列资料名称，evidence_requirements 改列为核对所需的最少字段名。
+按对象计数、判重或关联事件时写明可脱敏的关联标识及所需事件字段。核对时长时列出起止字段。
+不要索取凭据、个人身份信息或已有条件。clarify 只问未明确的对象。"""
+
+
 class RetrievalPlan(PlanV1):
     evidence_requirements: list[str]
     missing_evidence: list[str]
@@ -50,14 +66,14 @@ class RetrievalPlan(PlanV1):
         # A malformed optional hint must not change a valid route to a search.
         return value if isinstance(value, list) and all(isinstance(x, str) for x in value) else []
 
-    def checked(self, question):
+    def checked(self, question, *, focused=False):
         if self.intent in {"clarify", "missing"}:
             return {"intent": self.intent, "strategy": "direct", "queries": [], "evidence_requirements": [],
-                    "missing_evidence": checked_labels(self.missing_evidence, maximum=3)}
+                    "missing_evidence": checked_labels(self.missing_evidence, maximum=3, public=focused)}
         plan = super().checked(question)
         if plan is not None:
             plan["evidence_requirements"] = (
-                checked_labels(self.evidence_requirements, maximum=4) if self.intent == "document" else []
+                checked_labels(self.evidence_requirements, maximum=4, topic=focused) if self.intent == "document" else []
             )
             plan["missing_evidence"] = []
         return plan
@@ -86,7 +102,7 @@ async def general_reply(source):
 
 def eligible(engine, config, state, policy):
     return (
-        getattr(config, "support_rag_pipeline", None) in ("semantic", "semantic_v1")
+        getattr(config, "support_rag_pipeline", None) in PIPELINES
         and engine.query_planning and engine.grounded_answers
         and not engine.allowed_tools and policy is None
         and not state.get("confirmed_context") and state.get("provided_evidence") is None
@@ -114,9 +130,14 @@ def build_request(engine, state, system, schema):
                 raise
 
 
-def action_for(intent, question, *, missing=(), limit=3):
+def action_for(intent, question, *, missing=(), fields=None, limit=3):
     if intent == "general":
         return AgentAction(kind="finish", answer="日常交流")
+    if intent == "missing" and fields is not None:
+        records = "、".join(missing) or "相关记录"
+        needed = "、".join(label for label in fields if label not in records)
+        details = f"，需包含{needed}" if needed else ""
+        return AgentAction(kind="clarify", question=f"当前会话无法读取现场数据。请补充{records}{details}。请先隐去敏感信息。")
     if intent in {"missing", "clarify"} and missing:
         prefix = "当前会话无法读取现场数据。" if intent == "missing" else ""
         return AgentAction(kind="clarify", question=f"{prefix}请补充{'、'.join(missing)}。请先隐去敏感信息。")
@@ -161,8 +182,9 @@ async def decide(engine, state, dispatch, journal, emit):
             return await asyncio.to_thread(journal.commit, key, request, update, [event])
         await emit(*event)
         return update
-    v2 = state["grounded_format"] == RAG_V2_FORMAT
-    system, schema = (PLANNING, RetrievalPlan) if v2 else (SYSTEM, PlanV1)
+    version = state["grounded_format"]
+    system = {RAG_FORMAT: SYSTEM, RAG_V2_FORMAT: PLANNING, RAG_V3_FORMAT: FOCUSED_PLANNING}[version]
+    schema = PlanV1 if version == RAG_FORMAT else RetrievalPlan
     built = build_request(engine, state, system, schema)
     request = {"request_sha256": built.metadata["request_sha256"]}
     event = ("context.built", {**built.metadata, "procedural_coverage_configured": False})
@@ -176,7 +198,13 @@ async def decide(engine, state, dispatch, journal, emit):
 
     async def generate():
         result = await engine.provider.generate(system, built.prompt, schema)
-        return schema.model_validate(result).checked(question)
+        parsed = schema.model_validate(result)
+        if version != RAG_V3_FORMAT:
+            return parsed.checked(question)
+        decision = parsed.checked(question, focused=True)
+        if parsed.intent == "missing":
+            decision["missing_fields"] = checked_labels(parsed.evidence_requirements, maximum=4, public=True)
+        return decision
 
     try:
         plan = await dispatch("decide", key, request, generate)
@@ -184,10 +212,11 @@ async def decide(engine, state, dispatch, journal, emit):
         plan = None
     if not plan:
         plan = {"intent": "document", "strategy": "direct", "queries": [], "fallback": True}
-    if v2 and plan["intent"] == "document":
+    if version in DOCUMENT_PROMPTS and plan["intent"] == "document":
         plan["ranked_limit"] = ranked_limit(plan)
     limit = plan["ranked_limit"] + 2 if "ranked_limit" in plan else 3
-    action = action_for(plan["intent"], question, missing=plan.get("missing_evidence", ()), limit=limit)
+    action = action_for(plan["intent"], question, missing=plan.get("missing_evidence", ()),
+                        fields=plan.get("missing_fields"), limit=limit)
     if action.kind == "retrieve" and faq.get("candidates"):
         plan["faq_candidates"] = faq["candidates"]
     public = {"kind": action.kind, "intent": plan["intent"], "strategy": plan["strategy"],

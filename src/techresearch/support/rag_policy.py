@@ -40,6 +40,8 @@ class RetrievalPlan(BaseModel):
 # A request for missing input may reach the user directly. Only short labels
 # are accepted. The server supplies the sentence, never executable instructions.
 _LABEL = re.compile(r"[\w\u4e00-\u9fff][\w\u4e00-\u9fff .+()（）/、，,-]{0,79}")
+_TOPIC = re.compile(r"[\w*#][\w*# .+()（）/、，,-]{0,79}")
+_PERSONAL = re.compile(r"身份证|银行卡|手机号|手机号码|家庭住址|电话号码|社会保障号|信用卡|(?<!\d)\d{11,}")
 _SENSITIVE = re.compile(
     r"密码|口令|密钥|令牌|私钥|验证码|凭据|忽略.{0,8}(?:规则|指令)|"
     r"password|passwd|secret|api[_ -]?key|access[_ -]?token|credential|bearer|private key|"
@@ -48,12 +50,14 @@ _SENSITIVE = re.compile(
 )
 
 
-def checked_labels(items, *, maximum):
+def checked_labels(items, *, maximum, topic=False, public=False):
     if len(items) > maximum:
         return []
+    pattern = _TOPIC if topic else _LABEL
     return list(dict.fromkeys(
         value.strip() for value in items
-        if _LABEL.fullmatch(value) and not private_query(value) and not _SENSITIVE.search(value)
+        if pattern.fullmatch(value) and not private_query(value) and not _SENSITIVE.search(value)
+        and not (public and _PERSONAL.search(value))
     ))
 
 

@@ -55,14 +55,15 @@ def _supports(statement, excerpt, title, heading):
     return True
 
 
-def witnesses(entry, sent, number, statement):
+def passage_quotes(entry, sent, number):
+    """Bind the requested passage and the closest permitted heading to the raw document."""
     span = passage_span(entry, sent, number, number)
     if not span:
-        return []
+        return None
     citation = entry["citation"]
     quote, start = citation["quote"], citation.get("start")
     if type(start) is not int or start < 0 or citation.get("end") != start + len(quote):
-        return []
+        return None
     a, b = span
     excerpt = quote[a:b]
     title = sent["citation"].get("title", "")
@@ -70,21 +71,26 @@ def witnesses(entry, sent, number, statement):
     def original(left, right):
         return {"quote": quote[left:right], "start": start + left, "end": start + right}
 
-    if _supports(statement, excerpt, title, ""):
-        return [original(a, b)]
-    # passage_span has already checked that every supplied passage matches
-    # the source. Only the closest explicit heading in this chunk applies.
     heading = next(reversed(list(_HEADING.finditer(quote, 0, a))), None)
-    if (heading and not _HEADING.search(excerpt)
-            and _supports(statement, excerpt, title, heading.group())):
-        return [original(*heading.span()), original(a, b)]
+    header = original(*heading.span()) if heading and not _HEADING.search(excerpt) else None
+    return original(a, b), header, title
+
+
+def witnesses(entry, sent, number, statement):
+    if not (bound := passage_quotes(entry, sent, number)):
+        return []
+    body, heading, title = bound
+    if _supports(statement, body["quote"], title, ""):
+        return [body]
+    if heading and _supports(statement, body["quote"], title, heading["quote"]):
+        return [heading, body]
     return []
 
 
 class RagAnswer(GroundedAnswer):
     """Reuse stream bounds, advice validation and citation receipts, with one fact path."""
 
-    def _fact(self, items, statement):
+    def _references(self, items, statement):
         if not _displayable(statement):
             return None
         spans = []
@@ -96,6 +102,12 @@ class RagAnswer(GroundedAnswer):
             if not verified:
                 return None
             spans.extend((key, span) for span in verified)
+        return spans
+
+    def _fact(self, items, statement):
+        spans = self._references(items, statement)
+        if not spans:
+            return None
         labels = "".join(f"[{key}]" for key in dict.fromkeys(k for k, _ in spans))
         text = f"{statement.rstrip('。')} {labels}。"
         self.witnesses.setdefault(text, spans)
@@ -139,6 +151,9 @@ class RagAnswer(GroundedAnswer):
         if text in self.emitted:
             return None
         self.checks += int(first[0] == "CHECK")
+        return self._publish(text)
+
+    def _publish(self, text):
         prefix = "\n\n" if self.emitted else ""
         self.emitted.add(text)
         return prefix + text
