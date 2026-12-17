@@ -36,6 +36,8 @@ _BOOL = re.compile(r"\b(?:true|false)\b", re.ASCII | re.I)
 _ASSIGNMENT = re.compile(r"(?<![\w.])([a-zA-Z_][\w.]*)[ \t]*=[ \t]*", re.ASCII)
 _CALL = re.compile(r"\b([a-zA-Z_]\w*)\s*\(", re.ASCII)
 _NEW_SECTION = re.compile(r"^(?:#{1,6}\s|[^\n]{1,100}[¶#]\s*(?:\n|$)|--[a-zA-Z])")
+# A bare name with optional bare modifiers. No attributes, code, closing tags or links.
+_NOTATION = re.compile(r"<[^\W\d][\w.-]{0,63}(?: (?!on)[^\W\d][\w.-]{0,31}){0,3}>", re.I)
 
 
 @dataclass(frozen=True)
@@ -46,6 +48,14 @@ class Claim:
     topics: tuple[str, ...]
     record: DefaultRecord | None
     raw: str
+    notation: tuple[str, ...] = ()
+
+    @property
+    def display(self):
+        # Keep the original syntax for literal, scalar and source checks.
+        if not self.notation:
+            return self.text
+        return _NOTATION.sub(lambda m: "〈" + m[0][1:-1] + "〉", self.text)
 
     @property
     def id(self):
@@ -55,8 +65,9 @@ class Claim:
 class ClaimParser:
     """Read v5 facts with optional requirement hints. Hints are never citations."""
 
-    def __init__(self, requirements):
+    def __init__(self, requirements, *, allow_notation=False):
         self.requirements = requirements
+        self.allow_notation = allow_notation
 
     def parse(self, number, line):
         if len(line) > MAX_LINE:
@@ -78,9 +89,11 @@ class ClaimParser:
         if not all(_LABEL.fullmatch(k) for k in labels) or len(set(labels)) != len(labels):
             return None
         text = items[0][2].strip().rstrip("。")
-        if not _displayable(_INLINE_HASH.sub("＃", text)) or _CREDENTIAL.search(text) or _PREFIX.match(text):
+        notation = tuple(_NOTATION.findall(text)) if self.allow_notation and not record else ()
+        claim = Claim(number, text, labels, topics, record, line, notation)
+        if not _displayable(_INLINE_HASH.sub("＃", claim.display)) or _CREDENTIAL.search(text) or _PREFIX.match(text):
             return None
-        return Claim(number, text, labels, topics, record, line)
+        return claim
 
 
 @dataclass(frozen=True)
@@ -166,6 +179,8 @@ class EvidenceBinder:
         if len({(p.version, self._artifact(p)) for p in primary}) != 1:
             return None
         if self.adaptive:
+            if any(not any(term in p.text for p in primary) for term in claim.notation):
+                return None
             first = primary[0]
             # Previous and following siblings may explain conditions, but are
             # never selectable quotes or a substitute for a numeric witness.

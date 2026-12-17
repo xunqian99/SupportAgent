@@ -79,6 +79,47 @@ def test_parent_review_keeps_unambiguous_prose_but_rejects_a_conflicting_assignm
     assert not prepare("left_time is 7 seconds. right_time is 3 seconds.", "left_time 为 3 秒").bound
 
 
+def notation_answer(text, *, adaptive=True):
+    from techresearch.support.full_review import FullReviewAnswer
+    from techresearch.support.passages import numbered_entry
+
+    entries = [dict(id=f"D{i}", observation_id="o", kind="document", citation=dict(
+        chunk_id=str(i), source_version_id="v", artifact_id="file", quote=body, position_verified=True,
+        start=start, end=start+len(body))) for i, (body, start) in enumerate(
+            [(text, 0), ("仅供背景 <elsewhere>。", len(text))], 1)]
+    packet = dict(question="如何使用？", limits={}, evidence_catalog=[numbered_entry(e, {}) for e in entries])
+    return FullReviewAnswer(json.dumps(packet), entries, parent_groups=[["D1", "D2"]] if adaptive else None)
+
+
+@pytest.mark.parametrize("body", ["使用 <workspace>/bin。", "用 `<panel loop>` 标注 <panel>。", "使用 <工作区>。"])
+async def test_parent_notation_keeps_exact_receipts_and_never_publishes_markup(body):
+    from techresearch.support.full_review import AnswerAssembler, FullReview
+
+    from .test_s4_full_review import check, coverage
+
+    answer = notation_answer(body)
+    draft = body+"[D1.1]\nEND"
+    reviewer, _ = answer.prepare(draft)
+    assert list(reviewer.bound) == ["C1"]
+    displayed = body.rstrip("。").replace("<", "〈").replace(">", "〉")
+    assert reviewer.packet["claims"][0]["text"] == displayed
+    assembler = AnswerAssembler(answer.binder, reviewer)
+    line = assembler.assemble(FullReview(checks=[check(1)], coverage=[coverage(1, 1)]))
+    assert line == displayed+" [D1]。"
+    assert assembler.witnesses[line] == [("D1", dict(quote=body, start=0, end=len(body)))]
+    assert "<" not in await answer._fallback(reviewer)
+    assert not notation_answer(body, adaptive=False).prepare(draft)[0].bound
+
+
+@pytest.mark.parametrize("value", [
+    "<elsewhere>", "<invented>", "<panel onclick>", "<img src=x onerror=alert(1)>", "<script>alert(1)</script>",
+    "<<panel>>", "<panel> > 3", "<panel> [D3]", "<panel> https://example.org",
+])
+def test_parent_notation_requires_direct_evidence_and_safe_output(value):
+    source = "使用 <panel>。" if value in ("<elsewhere>", "<invented>") else f"使用 {value}。"
+    assert not notation_answer(source).prepare(f"使用 {value} [D1.1]\nEND")[0].bound
+
+
 def test_parent_context_never_borrows_other_sources_or_invents_quote_links():
     from techresearch.support.full_review import FullReviewAnswer
     from techresearch.support.passages import numbered_entry

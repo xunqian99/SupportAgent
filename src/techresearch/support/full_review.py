@@ -61,6 +61,7 @@ class SemanticReviewer:
         if binder.adaptive:
             self.system += """
 context 按父段原文顺序提供前后文，可能包含例外和不同参数。结合它辨别中英文主体、条件、指代与限制。
+候选中的 〈名称〉 是原文尖括号标记的纯文本展示，核对其中的名称及用途。
 仅 evidence 是该句的直接出处。具体名称或数值必须有对应引文，不能从问题或相似条目移植。
 覆盖按实际将发布的文字评估。即使 evidence 出现了答案，若保留的正文没有表达该要点，仍算遗漏。"""
         self.quotes, self.allowed, self.headings = {}, {}, {}
@@ -82,7 +83,7 @@ context 按父段原文顺序提供前后文，可能包含例外和不同参数
             self.allowed[key] = ids
             context = [contexts.setdefault(p.text, f"H{len(contexts) + 1}")
                        for p in (*item.context, *item.background)]
-            claims.append(dict(claim_id=key, text=item.claim.text, topics=list(item.claim.topics),
+            claims.append(dict(claim_id=key, text=item.claim.display, topics=list(item.claim.topics),
                                context=context, evidence=evidence, quote_ids=ids))
         self.packet = dict(question=question, requirements=requirements, claims=claims, passages=passages,
                            context={label: text for text, label in contexts.items()},
@@ -136,7 +137,7 @@ class AnswerAssembler:
             if heading := self.reviewer.headings.get(row.quote_id):
                 receipts.insert(0, (heading.key, heading.span))
         else:
-            text, receipts = bound.claim.text, bound.receipts
+            text, receipts = bound.claim.display, bound.receipts
         if not self.binder.verified(receipts):
             return None
         labels = "".join(f"[{k}]" for k in dict.fromkeys(k for k, _ in receipts))
@@ -191,7 +192,7 @@ class FullReviewAnswer:
         self.summary = None
 
     def prepare(self, draft):
-        parser = ClaimParser(self.requirements)
+        parser = ClaimParser(self.requirements, allow_notation=self.binder.adaptive)
         claims = {}
         finished = False
         for i, raw in enumerate(draft.split("\n"), 1):
@@ -220,7 +221,7 @@ class FullReviewAnswer:
     async def _fallback(self, reviewer):
         async def safe_lines():
             for item in reviewer.bound.values():
-                if not item.extract:
+                if not item.extract and not item.claim.notation:
                     yield item.claim.raw + "\n"
             yield "END"
 
