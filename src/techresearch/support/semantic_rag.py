@@ -1,6 +1,7 @@
 """One bounded, replayable planning decision for document-only conversations."""
 
 import asyncio
+import re
 
 from pydantic import ValidationError, field_validator
 
@@ -104,12 +105,18 @@ def safe_history(messages):
 
 
 FULL_PLANNING = FOCUSED_PLANNING + """
-按用户提问顺序拆分最少的核对要点。保留原始技术名称与条件，勿猜测实现或列出可能的答案。
-缺现场资料时每个字段独立列出，列全能判断结果所需的最少关联字段，每组最多八项。"""
+用户要求的结果和现有的间接数据可能不同。缺证时索要能直接判定目标事件、关联实体并验证条件的记录，
+不能把计划、意向、申请、汇总等当作已经发生的事实。每个字段独立列出，列全必需字段，每组最多八项。
+文档题把用户的每个问句按原序精简成一个待答短语。保留动作、对象、条件及原始名称。
+不推测答案、实现细节或术语类型，不添加用户没有问的字段、示例、配置步骤或对比。
+英文技术文档场景用原文语言组织检索式，给独立子问分别生成短查询，尽量保留术语原貌。
+queries 中不写赋值、邮箱、链接或装饰符，技术名与取值用空格分隔。原始问题会自动另行检索。"""
 FULL_DOCUMENT = DOCUMENT_PROMPTS[RAG_V5_FORMAT] + """
 要点按 limits.requirement_ids 对应 evidence_requirements。以用户本轮问题为准，补足遗漏，忽略额外推测。
 每行开头标出所答要点，如 [Q1] 或 [Q1,Q2]，随后写一句独立完整的事实和段号或一条默认值 JSON。
-先用至多八条短句答完用户所问。每句保留原文必要的适用条件，禁止在正确陈述后附加未经原文说明的排除项。
+按原问顺序，每个子问优先给一个最短完整答案。上限八句，没有直接问到的背景、例子、其他模式和延伸说明全部省略。
+每句首选单一最直接的原文段号。能独立回答的事实拆行。不同来源必须分行，不要为了保险拼上第二个出处。
+范围与例外分别回答，范围句只说范围。保留必要条件和可能性，不将可能推为必然。
 原文仅说明一种情形时，不得推断仅该情形成立。没有直接依据的要点标 [LIMIT]。最后单独写 END。"""
 
 
@@ -129,7 +136,14 @@ class FullRetrievalPlan(RetrievalPlan):
         if self.intent != "document":
             return super().checked(question, focused=focused)
         # Invalid query expansion must not erase independent, safe answer requirements.
-        plan = PlanV1.checked(self, question) or {
+        # Recover safe, standalone technical assignments without weakening
+        # the privacy rules shared with previous protocols.
+        queries = []
+        for query in self.queries:
+            if not _CREDENTIAL.search(query):
+                query = re.sub(r"\b([a-zA-Z_]\w*)=(true|false|null|none)\b", r"\1 \2", query, flags=re.I)
+            queries.append(query)
+        plan = PlanV1.checked(self.model_copy(update={"queries": queries}), question) or {
             "intent": "document", "strategy": "direct", "queries": [], "fallback": True,
         }
         topics = review_labels(self.evidence_requirements, public=False, maximum=8)

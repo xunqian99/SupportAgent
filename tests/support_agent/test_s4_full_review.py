@@ -228,6 +228,32 @@ def test_review_cannot_launder_quotes_between_claims():
                                     coverage=[coverage(1, 1, 2)]))
 
 
+def test_expansion_preserves_safe_boolean_values_and_rejects_credentials():
+    from techresearch.support.semantic_rag import FullRetrievalPlan
+
+    def plan(query):
+        parsed = FullRetrievalPlan(**decision("hypothetical", query),
+                                   evidence_requirements=["验证"], missing_evidence=[])
+        return parsed.checked("配置说明？")
+
+    assert plan("feature_x=True effect")["queries"] == ["feature_x True effect"]
+    assert not plan("api_key=False")["queries"] and not plan("private@email.com")["queries"]
+
+
+def test_option_identity_does_not_import_other_options_or_numbers():
+    heading = "--archive-mode=\n\nmethod"
+    content = "This option is ignored when streaming is enabled."
+    part = [(heading, 0, "v"), (content, len(heading) + 2, "v")]
+    bounds = {("v", "file", len(heading), len(heading) + 2)}
+    text = "开启流式处理时 --archive-mode 被忽略 [D2.1]\nEND"
+    review = build_renderer(part, bounds).prepare(text)[0]
+    assert review.packet["context"] == {"H1": "--archive-mode"}
+    assert not build_renderer(part).prepare(text)[0].bound
+    assert not build_renderer(part, bounds).prepare(text.replace("被忽略", "需要 42 秒"))[0].bound
+    part[1] = ("--archive-new\n\n" + content, len(heading) + 2, "v")
+    assert not build_renderer(part, bounds).prepare(text)[0].bound
+
+
 def test_assembly_limit_recomputes_coverage_and_prioritizes_questions():
     from techresearch.support.full_review import AnswerAssembler, FullReview
 

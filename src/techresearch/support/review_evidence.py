@@ -22,6 +22,7 @@ _DEFINITION = re.compile(
     re.ASCII,
 )
 _OPEN = re.compile(r"(?:^|\n\s*\n)([A-Za-z_][\w.]*)\s*\([^()]{0,500}\Z", re.ASCII)
+_OPTION = re.compile(r"(?m)^[ \t]*(--[A-Za-z][\w-]*)(?:=\S*)?[ \t]*\r?$", re.ASCII)
 _BOUNDARY = re.compile(r"(?<=[。！？])|(?<=[.!?])(?=\s|$)|\r?\n\s*\r?\n")
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)*")
 # Normalize prose numbers for comparison only. Never change source text or coordinates.
@@ -151,9 +152,10 @@ class EvidenceBinder:
         primary = tuple(self.parts[k] for k in claim.labels)
         if len({p.version for p in primary}) != 1:
             return None
-        # Include up to two contiguous predecessors for identity, never for a new scalar.
+        # Look up the nearest definition. A later heading in the same passage
+        # must not change the subject of an earlier continuation.
         chain = [primary[0]]
-        for _ in range(2):
+        for _ in range(4):
             prev = self.previous.get(self.names[chain[0].key, chain[0].span["start"]])
             if not prev:
                 break
@@ -165,10 +167,21 @@ class EvidenceBinder:
                 body += "\n\n"
             positions.append((len(body), p))
             body += p.text
+        start_of_primary = positions[-1][0]
+        options = [m for m in _OPTION.finditer(body) if m.start(1) <= start_of_primary]
         headers = list(_DEFINITION.finditer(body))
+        if options and not any(options[-1].start() < h.start() <= start_of_primary for h in headers):
+            option = options[-1]
+            # Only the heading itself can supply a missing command flag. Never
+            # include another option's prose or example as supporting context.
+            if option[1] in _markers(claim.text) and option.start() < start_of_primary:
+                for start, p in positions[:-1]:
+                    if start <= option.start(1) < start + len(p.text) and p not in primary:
+                        heading = _slice(p, option.start(1) - start, option.end(1) - start)
+                        return BoundClaim(claim, primary, (heading,), None)
         context, name = [], None
         match = _OPEN.search(body) or (headers[-1] if headers else None)
-        if match:
+        if match and match.start(1) >= positions[max(0, len(chain) - 3)][0]:
             name = match[1] if match.re is _DEFINITION else None
             for start, p in positions[:-1]:
                 if start + len(p.text) > match.start(1) and p not in primary:
