@@ -9,7 +9,7 @@ from .default_facts import DefaultRecord, check_default, parse_record
 from .grounded_answer import MAX_LINE, _displayable, _line_selection, _markers
 from .rag_answer import _technical_text, passage_quotes
 from .rag_policy import _CREDENTIAL
-from .rag_publication import _MILLISECONDS, Passage, _literal_form
+from .rag_publication import _INLINE_HASH, _MILLISECONDS, Passage, _literal_form
 from .semantic_evidence import Verdict
 
 _PREFIX = re.compile(r"^\[(Q[1-8](?:\s*[,，]\s*Q[1-8])*)\]\s*")
@@ -28,6 +28,7 @@ _NUMBER = re.compile(r"-?\d+(?:\.\d+)*")
 # Normalize prose numbers for comparison only. Never change source text or coordinates.
 _ZERO = re.compile(r"\bzero\b|(?<![零一二三四五六七八九十])零(?![零一二三四五六七八九十])", re.I | re.ASCII)
 _BOOL = re.compile(r"\b(?:true|false)\b", re.ASCII | re.I)
+_NEW_SECTION = re.compile(r"^(?:#{1,6}\s|[^\n]{1,100}[¶#]\s*(?:\n|$)|--[a-zA-Z])")
 
 
 @dataclass(frozen=True)
@@ -70,7 +71,7 @@ class ClaimParser:
         if not all(_LABEL.fullmatch(k) for k in labels) or len(set(labels)) != len(labels):
             return None
         text = items[0][2].strip().rstrip("。")
-        if not _displayable(text) or _CREDENTIAL.search(text) or _PREFIX.match(text):
+        if not _displayable(_INLINE_HASH.sub("＃", text)) or _CREDENTIAL.search(text) or _PREFIX.match(text):
             return None
         return Claim(number, text, labels, topics, record, line)
 
@@ -100,7 +101,7 @@ def _sentences(p, first):
         text = part.strip()
         if (text and text.endswith((".", "!", "?", "。", "！", "？")) and (start or first)
                 and not re.search(r"(?:\b[A-Za-z]|\be\.g|\bi\.e|\betc)\.$", text, re.I)
-                and _displayable(" ".join(text.split())) and not _CREDENTIAL.search(text)):
+                and _displayable(_INLINE_HASH.sub("＃", " ".join(text.split()))) and not _CREDENTIAL.search(text)):
             a = start + len(part) - len(part.lstrip())
             yield _slice(p, a, a + len(text))
         start = boundary.end()
@@ -186,6 +187,19 @@ class EvidenceBinder:
             for start, p in positions[:-1]:
                 if start + len(p.text) > match.start(1) and p not in primary:
                     context.append(_slice(p, max(0, match.start(1) - start), len(p.text)))
+        if not context and not name and not _NEW_SECTION.match(primary[0].text.lstrip()):
+            # An antecedent can be separated from its description by the numbering
+            # boundary. Keep the nearest paragraph, stopping at any new definition.
+            for p in reversed(chain[:-1]):
+                if p.key != primary[0].key or p in primary or _OPTION.search(p.text):
+                    break
+                if _DEFINITION.search(p.text) or _NEW_SECTION.match(p.text.lstrip()):
+                    break
+                context.insert(0, p)
+                # A technical subject may be introduced before the immediately
+                # preceding paragraph, while a direct value must stay in primary.
+                if len(context) == 3 or not _missing_subjects(claim.text, primary[0].text):
+                    break
         return BoundClaim(claim, primary, tuple(context), name)
 
     def sentences(self, claim):
@@ -214,6 +228,15 @@ def _scalars(text):
     return values | {("boolean", flag.lower()) for flag in _BOOL.findall(text)}
 
 
+def _fields(text):
+    return {m for m in _markers(_technical_text(text)) if isinstance(m, str) and ("_" in m or "." in m)
+            and not _NUMBER.fullmatch(m)}
+
+
+def _missing_subjects(text, source):
+    return _fields(text) - _fields(source)
+
+
 class StructuralValidator:
     """Enforce typed facts and literals before any semantic decision."""
 
@@ -235,12 +258,18 @@ class StructuralValidator:
         if not values:
             return None
         # Do not borrow a number from an adjacent heading, secondary citation or another field.
-        subjects = {m for m in _markers(c.text) if isinstance(m, str) and ("_" in m or "." in m)
-                    and not _NUMBER.fullmatch(m)}
+        subjects = _fields(c.text)
         # A scalar cannot borrow the identifier of a separate definition within the same passage.
         sections = list(_DEFINITION.finditer(main.text))
         if bound.subject and not sections:
             subjects.discard(bound.subject)
+        elif not sections and len(subjects) == 1 and not _fields(main.text):
+            # A predicate can be named once and described by its return values
+            # later. Do not combine conflicting subjects or inherit any value.
+            inherited = set().union(*(_fields(p.text) for p in bound.context))
+            if (all(kind == "boolean" for kind, _ in values) and subjects <= inherited
+                    and {s for s in inherited if "_" in s} == subjects):
+                subjects = set()
         ranges = sorted({0, *(m.start("name") for m in sections), len(main.text)})
         for a, b in zip(ranges, ranges[1:], strict=False):
             fragment = main.text[a:b]

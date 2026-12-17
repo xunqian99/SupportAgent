@@ -269,6 +269,26 @@ def test_assembly_limit_recomputes_coverage_and_prioritizes_questions():
     assert assembler.coverage[0]["status"] == "partial" and assembler.gaps
 
 
+def test_continuations_distinguish_identity_from_scalar_evidence():
+    intro = "The switch named user_filter decides whether to export an eligible result to the new partition."
+    tail = "This is done only if the switch returns True."
+    source = intro + "\n\n" + tail
+    text = "只有 user_filter 返回 True 才会导出 [D1.2]\nEND"
+    review = build_renderer([(source, 0, "v")]).prepare(text)[0]
+    assert review.packet["context"]["H1"].strip() == intro
+    assert review.bound["C1"].primary[0].text == tail
+    for invalid in [source.replace("True", "False"), source.replace("switch returns", "other_filter returns")]:
+        assert not build_renderer([(invalid, 0, "v")]).prepare(text)[0].bound
+
+
+def test_inline_punctuation_requires_evidence_and_does_not_allow_markdown_heading():
+    text = "分隔符 # 表示两个词之间的边界 [D1.1]\nEND"
+    source = "The separator # is used between two words."
+    assert build_renderer([(source, 0, "v")]).prepare(text)[0].bound
+    assert not build_renderer([(source.replace("#", "."), 0, "v")]).prepare(text)[0].bound
+    assert not build_renderer([(source, 0, "v")]).prepare("# " + text)[0].bound
+
+
 async def test_source_removal_before_delta_and_no_duplicate_on_ambiguous_send():
     from types import SimpleNamespace
 
