@@ -175,6 +175,7 @@ class SupportGraphState(TypedDict, total=False):
     grounded_answers: bool
     grounded_format: str
     publication_review: str | bool
+    adaptive_context: bool
     manual_terms: bool
     answer_review: str
     evidence_guidance: bool
@@ -450,7 +451,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             "sampling_stopped": False,
             "grounded_answers": getattr(engine, "grounded_answers", False),
             "grounded_format": answer_format,
-            "publication_review": ({"semantic_review": "v2", "semantic_review_full": "v3"}
+            "adaptive_context": semantic and config.support_rag_pipeline == "semantic_review_parent",
+            "publication_review": ({"semantic_review": "v2", "semantic_review_full": "v3", "semantic_review_parent": "v3"}
                                    .get(config.support_rag_pipeline, False) if semantic else False),
             "partial_guidance": getattr(engine, "partial_guidance", False),
             "answer_review": getattr(engine, "answer_review", "off"),
@@ -838,6 +840,9 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                     if request_hash(hit) != state["rag_plan"]["hit_sha256"]:
                         raise ReActError("FAQ 答案与检索计划不一致")
                     return [hit]
+                if state.get("adaptive_context"):
+                    return await search(engine.owner_id, action.query, engine.provider,
+                                        context_counter=engine.counter, **options)
                 return await search(engine.owner_id, action.query, engine.provider, **options)
 
             hits = await dispatch("retrieve", key, {**request, "scope": confirmed, **options}, retrieve)
@@ -1110,17 +1115,20 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                                        evidence_brief.AGGREGATE_PLAN)):
             # Bind the pre-trimming decision to the compose request, not the model's brief.
             inputs["limits"]["needs_observations"] = True
-        boundaries = set()
+        boundaries, parents = set(), {}
+        adaptive = state.get("adaptive_context") and (state.get("rag_plan") or {}).get("context_policy")
         section_context = grounded and answer_format in grounded_answer.WITH_SECTIONS and not diagnostic
         if grounded and state.get("publication_review") == "v3":
             section_context = True
-            inputs["system"] = compose_system = semantic_rag.FULL_DOCUMENT
+            inputs["system"] = compose_system = semantic_rag.PARENT_DOCUMENT if adaptive else semantic_rag.FULL_DOCUMENT
         entries, gaps, selection = await asyncio.to_thread(
             catalog().build_with_audit, state["observations"], state["confirmed_context"],
             **({"boundaries": boundaries} if section_context else {}),
+            **({"parents": parents} if adaptive else {}),
         )
         if grounded and answer_format in semantic_rag.DOCUMENT_PROMPTS:
-            built = rag_policy.compose_context(builder, inputs, entries, state["rag_plan"], engine.evidence_assessor)
+            built = rag_policy.compose_context(builder, inputs, entries, state["rag_plan"], engine.evidence_assessor,
+                                               parents=parents)
         else:
             built = builder.build_compose(**inputs, evidence_catalog=entries, numbered_passages=numbered)
         if state.get("rag_plan") and not general and not built.evidence_catalog:
@@ -1167,12 +1175,15 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                 source = engine.provider.stream_text(compose_system, built.prompt)
                 renderer = None
                 if reviewing == "v3":
+                    from .parent_context import verified_groups
+
                     async def revalidate():
                         valid, _ = await asyncio.to_thread(catalog().revalidate, actual_catalog, state["confirmed_context"])
                         return valid
 
                     renderer = full_review.FullReviewAnswer(
                         built.prompt, actual_catalog, boundaries=boundaries, revalidate=revalidate,
+                        parent_groups=verified_groups(actual_catalog, parents) if adaptive else None,
                     )
                 elif reviewing == "v2":
                     renderer = bound_review.BoundReviewAnswer(built.prompt, actual_catalog)

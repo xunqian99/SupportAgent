@@ -58,6 +58,11 @@ class SemanticReviewer:
 
     def __init__(self, question, requirements, bound, binder):
         self.requirements, self.bound = requirements, bound
+        if binder.adaptive:
+            self.system += """
+context 按父段原文顺序提供前后文，可能包含例外和不同参数。结合它辨别中英文主体、条件、指代与限制。
+仅 evidence 是该句的直接出处。具体名称或数值必须有对应引文，不能从问题或相似条目移植。
+覆盖按实际将发布的文字评估。即使 evidence 出现了答案，若保留的正文没有表达该要点，仍算遗漏。"""
         self.quotes, self.allowed, self.headings = {}, {}, {}
         passages, claims, lookup, contexts = {}, [], {}, {}
         for key, item in bound.items():
@@ -75,7 +80,8 @@ class SemanticReviewer:
                     self.headings[sid] = heading
                 ids.append(sid)
             self.allowed[key] = ids
-            context = [contexts.setdefault(p.text, f"H{len(contexts) + 1}") for p in item.context]
+            context = [contexts.setdefault(p.text, f"H{len(contexts) + 1}")
+                       for p in (*item.context, *item.background)]
             claims.append(dict(claim_id=key, text=item.claim.text, topics=list(item.claim.topics),
                                context=context, evidence=evidence, quote_ids=ids))
         self.packet = dict(question=question, requirements=requirements, claims=claims, passages=passages,
@@ -173,12 +179,13 @@ class AnswerAssembler:
 class FullReviewAnswer:
     """Adapter for graph streaming. V5 is used only to compute the local fallback."""
 
-    def __init__(self, prompt, catalog, *, boundaries=(), revalidate=None):
+    def __init__(self, prompt, catalog, *, boundaries=(), revalidate=None, parent_groups=None):
         packet = json.loads(prompt)
         self.baseline = FactAnswer(prompt, catalog, sourced=True, scoped=False)
         self.question = self.baseline.question
         self.requirements = review_requirements(packet.get("limits", {}).get("evidence_requirements", []))
-        self.binder = EvidenceBinder(self.baseline.entries, self.baseline.delivered, boundaries, self.baseline._private)
+        self.binder = EvidenceBinder(self.baseline.entries, self.baseline.delivered, boundaries,
+                                     self.baseline._private, parent_groups)
         self.revalidate = revalidate
         self.gaps, self.fact_checks, self.witnesses = [], [], {}
         self.summary = None

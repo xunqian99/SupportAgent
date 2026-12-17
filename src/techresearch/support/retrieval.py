@@ -11,7 +11,7 @@ from sqlalchemy import String, Text, column, func, select, tuple_, update, value
 from sqlalchemy.orm import load_only, undefer
 
 from ..storage import SupportChunk, SupportSource, SupportSourceVersion
-from .chunking import PARENT_POLICY
+from .chunking import PARENT_LIMITS, PARENT_POLICY
 from .faq import ApprovedAnswers
 from .lexical import identifier_terms, legacy_terms, tokenize
 from .query_cache import QueryVectorCache
@@ -553,7 +553,7 @@ class SupportRetrievalService:
         seeds = session.execute(base.with_only_columns(
             SupportChunk.version_id, SupportChunk.id, SupportChunk.ordinal, SupportChunk.metadata_,
         ).where(SupportChunk.id.in_([h["chunk_id"] for h in candidates]))).all()
-        positions = {(v, key): (n, 2 if meta.get("context_policy") == PARENT_POLICY else 1)
+        positions = {(v, key): (n, PARENT_LIMITS["max_children"] - 1 if meta.get("context_policy") == PARENT_POLICY else 1)
                      for v, key, n, meta in seeds if section_path(meta)}
         if not positions:
             return {}
@@ -575,12 +575,19 @@ class SupportRetrievalService:
                     previous = adjacent[0]
         return context
 
-    async def search_plan(self, owner_id, query, provider, *, scheme, limit, plan):
+    async def search_plan(self, owner_id, query, provider, *, scheme, limit, plan, context_counter=None):
         """Batch once, retrieve in one corpus snapshot and rerank against the user's question."""
+        from .agent import MAX_RETRIEVAL_DOCUMENTS
+        from .parent_context import POLICY, select_parent_evidence
+
         queries = [query, *plan["queries"]]
         ranked = plan.get("ranked_limit")
+        adaptive = plan.get("context_policy") == POLICY
         valid = (1 <= limit <= 3 if ranked is None else
-                 type(ranked) is int and ranked in (3, 5, 6) and limit == ranked + 2)
+                 type(ranked) is int and ranked in (3, 5, 6)
+                 and limit == (MAX_RETRIEVAL_DOCUMENTS if adaptive else ranked + 2))
+        if adaptive and (ranked is None or context_counter is None):
+            raise RetrievalError("动态上下文需要直接命中上限和计数器")
         if (scheme not in {"hybrid", "hybrid_rerank"} or not valid
                 or len(queries) > 4 or any(not q.strip() for q in queries)):
             raise RetrievalError("文档检索计划超出范围")
@@ -605,6 +612,9 @@ class SupportRetrievalService:
                 context = self._section_context(session, owner_id, profile, candidates)
         if scheme == "hybrid_rerank" and candidates:
             candidates = await self._rerank_hits(candidates, query, provider, include_titles=True)
+        if adaptive:
+            groups = leaders[1:len(queries)] if plan["strategy"] == "subquestions" else []
+            return select_parent_evidence(candidates, ranked, context, groups, context_counter, slots=limit)
         if ranked is not None:
             return ranked_evidence(candidates, ranked, context)
         groups = leaders[1:len(queries)] if plan["strategy"] == "subquestions" else []

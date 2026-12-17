@@ -259,7 +259,8 @@ class IngestionService:
                 "context_policy": self.context_policy, "size": 512, "overlap": 64,
                 "quote_character_limit": 2000 if self.context_policy != "block_v1" else None,
                 "quote_character_limit_scope": "provable_native_pageless_text" if self.context_policy != "block_v1" else None,
-                **(PARENT_LIMITS if self.context_policy == PARENT_POLICY else {}),
+                **({**PARENT_LIMITS, "boundary_preference": "sentence_v1"}
+                   if self.context_policy == PARENT_POLICY else {}),
             },
         }})
         chunks = split_document(document, counter=self.counter, context_policy=self.context_policy)

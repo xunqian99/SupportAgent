@@ -142,10 +142,14 @@ def evidence_limits(plan, observations, entries, assessor: EvidenceAssessor | No
     return limits
 
 
-def compose_context(builder, inputs, entries, plan, assessor):
+def compose_context(builder, inputs, entries, plan, assessor, *, parents=None):
     """Size the real prompt. A single large observation must not cost every document."""
     while True:
         limits = {**inputs["limits"], **evidence_limits(plan, inputs["observations"], entries, None)}
+        if parents:
+            from .parent_context import verified_groups
+
+            limits["parent_groups"] = verified_groups(entries, parents)
         if assessor and entries:
             limits["open_requirements"] = limits["evidence_requirements"]
         built = builder.build_compose(**{**inputs, "limits": limits}, evidence_catalog=entries, numbered_passages=True)

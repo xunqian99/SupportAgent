@@ -13,6 +13,7 @@ from pathlib import Path
 from sqlalchemy import select
 
 from ..storage import SupportArtifact, SupportChunk, SupportSource, SupportSourceVersion
+from .chunking import PARENT_POLICY
 from .citation_format import reference_ids
 from .events import EventConflict, SupportEventStore
 
@@ -68,6 +69,7 @@ class _VerifiedSources(dict):
     def __init__(self):
         super().__init__()
         self.boundaries = set()
+        self.parents = {}
 
 
 class SupportEvidenceCatalog:
@@ -87,6 +89,7 @@ class SupportEvidenceCatalog:
                 select(
                     SupportChunk.id.label("chunk_id"), SupportChunk.version_id, SupportChunk.text,
                     SupportChunk.start, SupportChunk.end, SupportChunk.page, SupportChunk.provenance,
+                    SupportChunk.metadata_.label("chunk_metadata"),
                     SupportSource.title, SupportSource.uri, SupportArtifact.id.label("artifact_id"),
                     SupportArtifact.path, SupportArtifact.sha256,
                 )
@@ -102,6 +105,7 @@ class SupportEvidenceCatalog:
             ).all()
 
         # Release the connection before file I/O. Keep only the relevant spans of each file.
+        from .retrieval import section_path
         from .section_context import verified_breaks
 
         sources = _VerifiedSources()
@@ -120,10 +124,16 @@ class SupportEvidenceCatalog:
                 continue
             for chunk in chunks:
                 sources[chunk.chunk_id] = (chunk, body[chunk.start:chunk.end])
+                meta = chunk.chunk_metadata
+                if (chunk.page is None and not chunk.provenance and section_path(meta)
+                        and meta["context_policy"] == PARENT_POLICY):
+                    left, right = meta["parent_span"]
+                    if left <= chunk.start < chunk.end <= right <= len(body):
+                        sources.parents[chunk.version_id, chunk.artifact_id, chunk.chunk_id] = (left, right)
             sources.boundaries.update(verified_breaks(body, artifact.version_id, artifact.artifact_id, chunks))
         return sources
 
-    def _document_validator(self, citations, boundaries=None):
+    def _document_validator(self, citations, boundaries=None, parents=None):
         # Component validators can override the single-hit hook. Never carry a lookup
         # over to another build or to the independent check after generation.
         if self.sessions is None:
@@ -131,6 +141,8 @@ class SupportEvidenceCatalog:
         sources = self._document_sources(citations)
         if boundaries is not None and isinstance(sources, _VerifiedSources):
             boundaries.update(sources.boundaries)
+        if parents is not None and isinstance(sources, _VerifiedSources):
+            parents.update(sources.parents)
         return partial(self._document, sources=sources)
 
     def _document(self, hit, *, sources=None):
@@ -195,11 +207,11 @@ class SupportEvidenceCatalog:
         identity["quote_sha256"] = hashlib.sha256(quote.encode()).hexdigest() if isinstance(quote, str) else None
         return identity
 
-    def build_with_audit(self, observations, context, *, boundaries=None):
+    def build_with_audit(self, observations, context, *, boundaries=None, parents=None):
         verify = self._document_validator(
             (hit.get("citation") for observation in observations
             if observation.get("observation_id") and observation.get("kind") == "retrieval"
-            for hit in observation.get("hits", []) if isinstance(hit, dict)), boundaries
+            for hit in observation.get("hits", []) if isinstance(hit, dict)), boundaries, parents
         )
         gaps, placement, batches, adjacent = [], [], [], []
         documents, runtimes = {}, []

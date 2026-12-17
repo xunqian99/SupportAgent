@@ -90,6 +90,8 @@ class BoundClaim:
     context: tuple[Passage, ...]
     subject: str | None
     extract: Passage | None = None
+    background: tuple[Passage, ...] = ()
+    adaptive: bool = False
 
     @property
     def receipts(self):
@@ -118,13 +120,15 @@ def _sentences(p, first):
 class EvidenceBinder:
     """Index only intervals verified against the exact numbered generation input."""
 
-    def __init__(self, entries, delivered, boundaries, private):
+    def __init__(self, entries, delivered, boundaries, private, parent_groups=None):
         self.entries = entries
         self.private = private
         self.parts = {}
         self.names = {}
         self.previous = {}
         self.boundaries = set(boundaries)
+        self.parents = {k: group for group in parent_groups or () for k in group}
+        self.adaptive = parent_groups is not None
         for key, entry in entries.items():
             c = entry.get("citation", {})
             if entry.get("kind") != "document" or not c.get("source_version_id"):
@@ -159,8 +163,17 @@ class EvidenceBinder:
         if self.private(claim.text) or not all(label in self.parts for label in claim.labels):
             return None
         primary = tuple(self.parts[k] for k in claim.labels)
-        if len({p.version for p in primary}) != 1:
+        if len({(p.version, self._artifact(p)) for p in primary}) != 1:
             return None
+        if self.adaptive:
+            first = primary[0]
+            # Previous and following siblings may explain conditions, but are
+            # never selectable quotes or a substitute for a numeric witness.
+            scope = self.parents.get(first.key, (first.key,))
+            background = tuple(p for key in scope for p in self.parts.values()
+                               if p.key == key and p not in primary and p.version == first.version
+                               and self._artifact(p) == self._artifact(first))
+            return BoundClaim(claim, primary, (), None, background=background, adaptive=True)
         # Look up the nearest definition. A later heading in the same passage
         # must not change the subject of an earlier continuation.
         chain = [primary[0]]
@@ -377,6 +390,13 @@ class StructuralValidator:
         subjects = _fields(c.text)
         if (witness := _code_witness(bound, values, subjects)) is not None:
             return None if witness else "scalar_mismatch"
+        # A pronoun may refer to a named predicate in another sentence. Do
+        # not require the name and the boolean to be in the same sentence.
+        # An explicit assignment or multiple subjects must remain unambiguous.
+        if (bound.adaptive and len(subjects) == 1 and _fields(main.text) == subjects
+                and not _assignments(main.text) and not _DEFINITION.search(main.text)
+                and all(kind == "boolean" for kind, _ in values) and values <= _scalars(main.text)):
+            return None
         # A scalar cannot borrow the identifier of a separate definition within the same passage.
         sections = list(_DEFINITION.finditer(main.text))
         if bound.subject and not sections:

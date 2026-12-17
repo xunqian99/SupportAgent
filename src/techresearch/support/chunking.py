@@ -136,6 +136,14 @@ def _assign_parents(document, chunks, regions, counter):
         index = stop
 
 
+def _complete_prefix(text, length):
+    """Prefer paragraph or sentence ends, with bounded fallback for long runs."""
+    for i in range(length, max(1, length // 2), -1):
+        if text[i-1] in "。！？\n" or (text[i-1] in ".!?" and text[i].isspace()):
+            return i
+    return length
+
+
 def _section_windows(document, size, counter, regions=None):
     """Create temporary contiguous native windows without changing the parser."""
     views, membership, pending = [], {}, []
@@ -293,6 +301,10 @@ def split_document(
             length = _fit(fitting, budget, counter, context)
             if not length:
                 raise ChunkingError("chunk_too_large", "单个字符及上下文超过长度限制")
+            if regions is not None and native and block.kind in ("paragraph", "list_item") and length < len(remaining):
+                cut = _complete_prefix(remaining, length)
+                if cut < length and counter.count(context + remaining[:cut]) <= budget:
+                    length = cut
             if block.kind == "code" and length < len(remaining):
                 last_line = remaining.rfind("\n", 0, length)
                 if last_line >= 0:
