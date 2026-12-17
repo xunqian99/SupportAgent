@@ -45,13 +45,21 @@ class Passage:
         return [(self.key, self.span)]
 
 
-def _literal_form(statement, text):
+def _literal_form(statement, text, *, prose_case=False):
     for value in _QUOTED_NAME.findall(statement):
         if not re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", text, re.ASCII):
             return False
     for match in _LITERAL.finditer(statement):
         value = next(part for part in match.groups() if part)
-        if not re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", text, re.ASCII):
+        pattern = re.escape(value)
+        # Only unquoted compound words are subject to sentence capitalization.
+        # Leave paths, code spans, option spellings and function names exact.
+        if (prose_case and match[4] and value[1:].islower()
+                and not statement[:match.start()].endswith((".", "/", "-"))
+                and not statement[match.end():].lstrip().startswith(("=", "(", "/"))
+                and all(word.isalpha() for word in value.split("-"))):
+            pattern = "(?i:" + value[0] + ")" + re.escape(value[1:])
+        if not re.search(r"(?<!\w)" + pattern + r"(?!\w)", text, re.ASCII):
             return False
         if match[2] and not re.search(r"(?<!\w)" + re.escape(value) + r"\s*\(", text, re.ASCII):
             return False

@@ -120,6 +120,51 @@ def test_parent_notation_requires_direct_evidence_and_safe_output(value):
     assert not notation_answer(source).prepare(f"使用 {value} [D1.1]\nEND")[0].bound
 
 
+def test_sentence_capitalization_preserves_code_literals():
+    from .test_s4_full_review import build_renderer
+
+    parts = [("Read-only permissions exclude changes. Use --Read-only on /Read-only.", 0, "v")]
+    answer = build_renderer(parts, parent_groups=[])
+    assert answer.prepare("read-only 模式不允许修改 [D1.1]\nEND")[0].bound
+    for wrong in ("Read-Only", "read-write", "`read-only`", "--read-only", "/read-only"):
+        assert not answer.prepare(f"{wrong} 不允许修改 [D1.1]\nEND")[0].bound
+    for code in ("Read-only=true", "Read-only()", "Mode.Read-only", "Read-only/file"):
+        exact = build_renderer([(code, 0, "v")], parent_groups=[])
+        assert not exact.prepare(f"传入 {code.lower()} [D1.1]\nEND")[0].bound
+    assert not build_renderer(parts).prepare("read-only 不允许修改 [D1.1]\nEND")[0].bound
+
+
+def test_subject_resolution_cites_the_verified_antecedent_but_never_supplies_the_value():
+    from techresearch.support.full_review import AnswerAssembler, FullReview
+
+    from .test_s4_full_review import build_renderer, check, coverage
+
+    intro = "When the reader starts, the field config.track enables collection if set to true.\n\n"
+    body = "This setting leaves old results unchanged. When true, it only tracks new items."
+    draft = "config.track 设为 true 不改变历史结果 [D1.2]\nEND"
+    answer = build_renderer([(intro+body, 0, "v")], parent_groups=[])
+    reviewer, _ = answer.prepare(draft)
+    assert list(reviewer.bound) == ["C1"]
+    assert reviewer.packet["claims"][0]["evidence"] == ["D1.2"]
+    assert list(reviewer.packet["context"].values()) == [intro]
+    assembler = AnswerAssembler(answer.binder, reviewer)
+    line = assembler.assemble(FullReview(checks=[check(1)], coverage=[coverage(1, 1)]))
+    assert [span["quote"] for _, span in assembler.witnesses[line]] == [intro, body]
+    for header, tail in (
+        (intro, "This setting leaves old results unchanged."),
+        (intro, body.replace("true", "false")),
+        (intro.replace("true", "false"), body),
+        (intro.replace("reader", "config.other"), body),
+        (intro, body.replace("This setting", "config.other")),
+        (intro, body.replace("true", "config.other=true")),
+        (intro, body.replace("true", "true or false")),
+    ):
+        renderer = build_renderer([(header+tail, 0, "v")], parent_groups=[])
+        assert not renderer.prepare(draft)[0].bound
+    other = build_renderer([(intro, 0, "v"), (body, len(intro), "v")], parent_groups=[["D1", "D2"]])
+    assert not other.prepare(draft.replace("D1.2", "D2.1"))[0].bound
+
+
 def test_parent_context_never_borrows_other_sources_or_invents_quote_links():
     from techresearch.support.full_review import FullReviewAnswer
     from techresearch.support.passages import numbered_entry

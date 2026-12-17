@@ -188,6 +188,10 @@ class EvidenceBinder:
             background = tuple(p for key in scope for p in self.parts.values()
                                if p.key == key and p not in primary and p.version == first.version
                                and self._artifact(p) == self._artifact(first))
+            if len(primary) == 1 and (antecedent := _antecedent(claim, first, background)):
+                subject, intro = antecedent
+                return BoundClaim(claim, primary, (intro,), subject,
+                                  background=tuple(p for p in background if p != intro), adaptive=True)
             return BoundClaim(claim, primary, (), None, background=background, adaptive=True)
         # Look up the nearest definition. A later heading in the same passage
         # must not change the subject of an earlier continuation.
@@ -301,6 +305,26 @@ def _missing_subjects(text, source):
     return _fields(text) - _fields(source)
 
 
+def _antecedent(claim, main, background):
+    """Bind the subject of a repeated boolean condition within a verified child.
+
+    Both spans must independently witness the same value. A missing or
+    contradictory value in the direct evidence is never repaired here.
+    """
+    fields = _fields(claim.text)
+    if len(fields) != 1 or _fields(main.text) or not _BOOL.search(claim.text):
+        return None
+    values = _scalars(claim.text)
+    if len(values) != 1 or values != _scalars(main.text):
+        return None
+    intro = next((p for p in background if p.key == main.key and p.span["end"] == main.span["start"]), None)
+    if not intro or _fields(intro.text) != fields or _scalars(intro.text) != values:
+        return None
+    if any(pattern.search(p.text) for p in (intro, main) for pattern in (_ASSIGNMENT, _DEFINITION, _OPTION)):
+        return None
+    return next(iter(fields)), intro
+
+
 def _assignments(text):
     """Read name=value literals without conflating adjacent arguments in a call."""
     pairs = set()
@@ -390,8 +414,9 @@ class StructuralValidator:
         checked = check_default(c.text, bound.primary, c.record.fact if c.record else None, bound.receipts)
         if checked and checked[0] is not Verdict.SUPPORTED:
             return checked[1]
-        source = _technical_text("\n".join(p.text for p in (*bound.context, *bound.primary)))
-        if not _literal_form(c.text, source):
+        passages = bound.primary if bound.adaptive else (*bound.context, *bound.primary)
+        source = _technical_text("\n".join(p.text for p in passages))
+        if not _literal_form(c.text, source, prose_case=bound.adaptive):
             return "literal_mismatch"
         flags = {m for m in _markers(c.text) if isinstance(m, str) and m.startswith("-") and not _NUMBER.fullmatch(m)}
         if not flags <= _markers(source):
