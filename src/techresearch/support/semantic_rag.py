@@ -9,7 +9,7 @@ from .agent import AgentAction
 from .checkpoints import request_hash
 from .citation_format import reference_ids
 from .context_budget import ContextBudgetError, ContextBuilder
-from .grounded_answer import RAG_FORMAT, RAG_V2_FORMAT, RAG_V3_FORMAT
+from .grounded_answer import RAG_FORMAT, RAG_V2_FORMAT, RAG_V3_FORMAT, RAG_V4_FORMAT
 from .rag_policy import _CREDENTIAL, checked_labels, ranked_limit
 from .rag_policy import RetrievalPlan as PlanV1
 
@@ -40,7 +40,10 @@ limits.evidence_requirements 是待核实的要点，按问题需要逐项覆盖
 文档不能证明实际运行状态。不要输出内部字段、网址、凭据或推理。无需凑条数，最后单起一行写 END。"""
 
 
-PIPELINES = {"semantic": RAG_V3_FORMAT, "semantic_v2": RAG_V2_FORMAT, "semantic_v1": RAG_FORMAT}
+PIPELINES = {
+    "semantic": RAG_V4_FORMAT, "semantic_v3": RAG_V3_FORMAT,
+    "semantic_v2": RAG_V2_FORMAT, "semantic_v1": RAG_FORMAT,
+}
 DOCUMENT_PROMPTS = {
     RAG_V2_FORMAT: DOCUMENT,
     RAG_V3_FORMAT: DOCUMENT + """
@@ -49,6 +52,7 @@ DOCUMENT_PROMPTS = {
 一行只说一个可验证的事实。优先标最直接的一个出处。需结合两个段落时，主依据在前，第二处只补充同一对象。
 数字和条件要与所属对象一起引用，不同对象分行表达。保留代码字面量原有大小写。""",
 }
+DOCUMENT_PROMPTS[RAG_V4_FORMAT] = DOCUMENT_PROMPTS[RAG_V3_FORMAT]
 FOCUSED_PLANNING = PLANNING + """
 只提取问题明确要求的要点，不在要点中预填结论或加入额外主题。
 对 missing，missing_evidence 只列资料名称，evidence_requirements 改列为核对所需的最少字段名。
@@ -183,7 +187,8 @@ async def decide(engine, state, dispatch, journal, emit):
         await emit(*event)
         return update
     version = state["grounded_format"]
-    system = {RAG_FORMAT: SYSTEM, RAG_V2_FORMAT: PLANNING, RAG_V3_FORMAT: FOCUSED_PLANNING}[version]
+    system = {RAG_FORMAT: SYSTEM, RAG_V2_FORMAT: PLANNING,
+              RAG_V3_FORMAT: FOCUSED_PLANNING, RAG_V4_FORMAT: FOCUSED_PLANNING}[version]
     schema = PlanV1 if version == RAG_FORMAT else RetrievalPlan
     built = build_request(engine, state, system, schema)
     request = {"request_sha256": built.metadata["request_sha256"]}
@@ -199,7 +204,7 @@ async def decide(engine, state, dispatch, journal, emit):
     async def generate():
         result = await engine.provider.generate(system, built.prompt, schema)
         parsed = schema.model_validate(result)
-        if version != RAG_V3_FORMAT:
+        if version in (RAG_FORMAT, RAG_V2_FORMAT):
             return parsed.checked(question)
         decision = parsed.checked(question, focused=True)
         if parsed.intent == "missing":

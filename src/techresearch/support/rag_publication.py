@@ -1,9 +1,11 @@
-"""Evidence binding for v3 document answers. No retrieval or model calls."""
+"""Versioned document evidence binding. No retrieval or model calls."""
 
 import re
 from dataclasses import dataclass
+from fractions import Fraction
 
-from .grounded_answer import MAX_RECORDS, _displayable, _markers
+from .grounded_answer import _TIME, MAX_RECORDS, _displayable, _markers
+from .passages import passage_span
 from .rag_answer import (
     _LITERAL,
     _MODALITY,
@@ -170,6 +172,9 @@ class DocumentAnswer(RagAnswer):
                           "end": c["start"] + previous.end(1)}
             passages.append(Passage(key, c["source_version_id"], span, header, title))
 
+        return self._proof(items, statement, passages)
+
+    def _proof(self, items, statement, passages):
         required = _markers(statement)
         primary = passages[0]
         proof = _independent(statement, required, primary)
@@ -183,3 +188,103 @@ class DocumentAnswer(RagAnswer):
         if _joint(statement, required, primary, extra):
             return primary.receipts() + extra.receipts()
         return None
+
+
+_MILLISECONDS = {"ms": 1, "s": 1000, "min": 60000, "h": 3600000, "d": 86400000}
+_ANNOTATION = re.compile(r"(?<![\w.+-])(\d+(?:\.\d+)?)[ \t]*[(（]([^()（）\n\r]{1,48})[)）]", re.ASCII)
+
+
+def _equivalent_duration(statement, primary):
+    """A bare magnitude must have an immediately attached, exact duration."""
+    required = _markers(statement)
+    missing = required - _identifiers(primary.text)
+    if len(missing) != 1:
+        return []
+    value = next(iter(missing))
+    if not isinstance(value, tuple):
+        return []
+    amount, unit = value
+    for match in _ANNOTATION.finditer(primary.text):
+        note = match[2].strip()
+        if not _TIME.fullmatch(note) or not Fraction(amount) or Fraction(match[1]) != Fraction(amount):
+            continue
+        equivalent, = _markers(note)
+        number, scale = equivalent
+        if Fraction(amount) * _MILLISECONDS[unit] != Fraction(number) * _MILLISECONDS[scale]:
+            continue
+        # A different quantity in a neighboring clause cannot complete a pair.
+        if any(isinstance(item, tuple) and item not in (value, equivalent) for item in required):
+            continue
+        clause = re.split(r"(?<=[.!?])\s+|[;。！？；]|\n\s*\n", primary.text[:match.start()])[-1] + match[0]
+        if (required - {value} <= _identifiers(clause)
+                and _names_supported(statement, clause, primary.title)
+                and _literal_support(statement, _technical_text(clause))):
+            return primary.receipts()
+    return []
+
+
+_FIELD = re.compile(r"^[ \t]*([A-Za-z_]\w*)[ \t]*\([^()\n]{1,80}\)[ \t]*[–—:-]", re.ASCII | re.M)
+_BOOLEAN = re.compile(r"\b(true|false)\b", re.ASCII | re.I)
+_DEFAULT_BOOLEAN = re.compile(r"\b(true|false)\s*\(default(?: value)?\)", re.ASCII | re.I)
+
+
+def _definition(statement, earlier, later):
+    """Use a typed field label, never arbitrary terms from a neighboring fact."""
+    before, after = earlier.text, later.text
+    label = _FIELD.match(before)
+    if not label or _FIELD.search(before + after, label.end()) or _FIELD.match(after.lstrip()):
+        return []
+    if re.search(r"\n\s*\n|^[ \t]*(?:#|[A-Za-z_]\w*[ \t]*[:=])", (before + after).rstrip(), re.M | re.ASCII):
+        return []
+    name = label[1]
+    required = _markers(statement)
+    if (_REQUIRES.search(statement) or any(not isinstance(m, str) or not m.isidentifier() for m in required)
+            or not (required - {name}) <= _identifiers(after)):
+        return []
+    # The cited continuation must independently supply any stated setting.
+    # An explicit default may instead come from the definition it continues.
+    booleans = {b.lower() for b in _BOOLEAN.findall(statement)}
+    if "默认" in statement:
+        defaults = list(_DEFAULT_BOOLEAN.finditer(before))
+        if len(defaults) != 1 or booleans != {defaults[0][1].lower()}:
+            return []
+        context = "\n".join((name, defaults[0][0], after))
+    else:
+        if name not in required or not (booleans or required - {name}):
+            return []
+        if not booleans <= {b.lower() for b in _BOOLEAN.findall(after)}:
+            return []
+        context = name + "\n" + after
+    if not _names_supported(statement, context, "") or not _literal_support(statement, context):
+        return []
+    return earlier.receipts() + later.receipts()
+
+
+class DefinitionAnswer(DocumentAnswer):
+    """Preserve v3 checkpoint behavior and validate narrowly scoped extra evidence."""
+
+    def _proof(self, items, statement, passages):
+        proof = super()._proof(items, statement, passages)
+        if len(items) == 1:
+            if proof:
+                return proof
+            current = passages[0]
+            if duration := _equivalent_duration(statement, current):
+                return duration
+            key, number, _ = items[0]
+            if number < 2:
+                return []
+        else:
+            if items[0][0] != items[1][0] or abs(items[0][1] - items[1][1]) != 1:
+                return proof
+            key, number, _ = max(items, key=lambda item: item[1])
+            current = max(passages, key=lambda passage: passage.span["start"])
+        entry = self.entries[key]
+        sent = self.delivered[key]
+        if not passage_span(entry, sent, number - 1, number):
+            return proof
+        previous = passage_quotes(entry, sent, number - 1)
+        if not previous or previous[0]["end"] != current.span["start"]:
+            return proof
+        earlier = Passage(key, current.version, *previous)
+        return _definition(statement, earlier, current) or proof
