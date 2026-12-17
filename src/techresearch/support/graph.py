@@ -18,6 +18,7 @@ from . import (
     answer_completeness,
     answer_quality,
     answer_scope,
+    bound_review,
     evidence_brief,
     grounded_answer,
     manual_terms,
@@ -172,7 +173,7 @@ class SupportGraphState(TypedDict, total=False):
     sampling_stopped: bool
     grounded_answers: bool
     grounded_format: str
-    publication_review: bool
+    publication_review: str | bool
     manual_terms: bool
     answer_review: str
     evidence_guidance: bool
@@ -448,7 +449,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             "sampling_stopped": False,
             "grounded_answers": getattr(engine, "grounded_answers", False),
             "grounded_format": answer_format,
-            "publication_review": semantic and config.support_rag_pipeline == "semantic_review",
+            "publication_review": "v2" if semantic and config.support_rag_pipeline == "semantic_review" else False,
             "partial_guidance": getattr(engine, "partial_guidance", False),
             "answer_review": getattr(engine, "answer_review", "off"),
             "evidence_guidance": getattr(engine, "answer_review", "off") != "off",
@@ -1141,7 +1142,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             metadata["compose_format"] = request["compose_format"] = answer_format
         reviewing = grounded and answer_format == grounded_answer.RAG_V5_FORMAT and state.get("publication_review")
         if reviewing:
-            metadata["publication_review"] = request["publication_review"] = "v1"
+            # Active checkpoints from the first review protocol stored True.
+            metadata["publication_review"] = request["publication_review"] = "v2" if reviewing == "v2" else "v1"
         if plan is not None:
             request["compose_format"] = FORMAT_VERSION
             request["render_plan_sha256"] = request_hash({
@@ -1159,7 +1161,9 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             async def compose():
                 source = engine.provider.stream_text(compose_system, built.prompt)
                 renderer = None
-                if reviewing:
+                if reviewing == "v2":
+                    renderer = bound_review.BoundReviewAnswer(built.prompt, actual_catalog)
+                elif reviewing:
                     renderer = publication_review.ReviewedAnswer(built.prompt, actual_catalog)
                 elif grounded:
                     renderer = grounded_answer.GroundedAnswer.from_format(

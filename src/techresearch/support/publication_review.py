@@ -46,6 +46,9 @@ class PublicationReview(BaseModel):
 class ReviewedAnswer(FactAnswer):
     """Retain only eligible candidates in memory. Never forward the raw draft."""
 
+    system = SYSTEM
+    schema = PublicationReview
+
     def __init__(self, prompt, catalog):
         super().__init__(prompt, catalog, sourced=True, scoped=False)
         self.candidates = []
@@ -54,7 +57,7 @@ class ReviewedAnswer(FactAnswer):
 
     def _proof(self, items, statement, passages):
         proof = super()._proof(items, statement, passages)
-        if (proof or self._record or len(self.candidates) >= MAX_CANDIDATES
+        if (proof or self._record or len(self.candidates) >= MAX_CANDIDATES or self._line > 64
                 or (self._decision and self._decision[1] != "unverified_default")
                 or not passages[0].version or len({p.version for p in passages}) != 1):
             return proof
@@ -124,6 +127,9 @@ class ReviewedAnswer(FactAnswer):
         return [item.model_dump() for item, candidate in zip(review.checks, self.candidates, strict=True)
                 if self._bind(candidate, item)]
 
+    def evaluate(self, response):
+        return {"approved": self.validate(response)}
+
     async def reviewed_stream(self, source, engine, state, dispatch, journal, cancelled):
         buffered = []
         try:
@@ -153,6 +159,8 @@ class ReviewedAnswer(FactAnswer):
                     accepted.append(item.line)
             self.summary = {"status": outcome["status"], "accepted": accepted,
                             "candidates": list(by_line), "charged_step": outcome["charged_step"]}
+            if "decisions" in outcome:
+                self.summary["decisions"] = outcome["decisions"]
         if additions:
             original = "".join(buffered)
             yield "\n\n".join(additions + ([original] if original and original != EMPTY else []))
@@ -173,8 +181,8 @@ async def _request(renderer, packet, engine, state, dispatch, journal):
         return skipped
     prompt = canonical_json(packet, sort_keys=True)
     formatter = getattr(engine.provider, "structured_format", None)
-    wire = dict(messages=structured_chat_messages(SYSTEM, prompt, PublicationReview),
-                response_format=formatter(PublicationReview) if callable(formatter) else None)
+    wire = dict(messages=structured_chat_messages(renderer.system, prompt, renderer.schema),
+                response_format=formatter(renderer.schema) if callable(formatter) else None)
     if engine.counter.count(canonical_json(wire, sort_keys=True)) > MAX_INPUT_TOKENS:
         return skipped
     request = {"wire": request_hash(wire), "profile": request_hash(engine.call_profile())}
@@ -196,9 +204,8 @@ async def _request(renderer, packet, engine, state, dispatch, journal):
 
     async def review():
         async with asyncio.timeout(30):
-            output = await engine.provider.generate(SYSTEM, prompt, PublicationReview)
-        approved = renderer.validate(output)
-        return dict(approved=approved, status="reviewed", charged_step=True)
+            output = await engine.provider.generate(renderer.system, prompt, renderer.schema)
+        return dict(**renderer.evaluate(output), status="reviewed", charged_step=True)
 
     try:
         result = await dispatch("decide", KEY, request, review)

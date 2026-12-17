@@ -45,7 +45,7 @@ class Passage:
         return [(self.key, self.span)]
 
 
-def _literal_support(statement, text):
+def _literal_form(statement, text):
     for value in _QUOTED_NAME.findall(statement):
         if not re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", text, re.ASCII):
             return False
@@ -56,6 +56,12 @@ def _literal_support(statement, text):
         if match[2] and not re.search(r"(?<!\w)" + re.escape(value) + r"\s*\(", text, re.ASCII):
             return False
     if _INLINE_HASH.search(statement) and "#" not in text:
+        return False
+    return True
+
+
+def _literal_support(statement, text):
+    if not _literal_form(statement, text):
         return False
     if _REQUIRES.search(statement):
         flags = {m for m in _markers(statement) if isinstance(m, str) and m.startswith("-")}

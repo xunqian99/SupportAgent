@@ -16,8 +16,11 @@ LINE = CLAIM + " [D1.1]"
 OTHER = "试运行不受影响 [D1.1]"
 
 
-def decision(line=1, text=CLAIM, **changes):
-    return dict({"line": line, "verdict": "supported", "text": text, "evidence": ["D1.1"]}, **changes)
+def decision(line=1, text=None, **changes):
+    item = {"line": line, "verdict": "supported", **changes}
+    if text is not None:
+        item["text"] = text
+    return item
 
 
 def subject(session_factory, owner, draft, replies, *, manual=MANUAL, mode=True):
@@ -33,7 +36,7 @@ def subject(session_factory, owner, draft, replies, *, manual=MANUAL, mode=True)
         if schema.__name__ == "RetrievalPlan":
             return await original(system, prompt, schema)
         calls.append(json.loads(prompt))
-        assert schema.__name__ == "PublicationReview"
+        assert schema.__name__ == "Decisions"
         if isinstance(replies, Exception):
             raise replies
         return schema.model_validate({"checks": replies})
@@ -52,6 +55,27 @@ async def test_one_review_publishes_bound_text_with_exact_original_coordinates(s
     summary, = (v for k, v in events if k == "answer.publication_review")
     assert summary["accepted"] == [1] and CLAIM not in str(summary)
     assert result.steps == 2
+
+
+async def test_boolean_review_checkpoint_still_requests_legacy_schema(session_factory, users):
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from techresearch.support.graph import build_support_graph
+
+    agent, provider, _, _ = subject(session_factory, users[0], LINE + "\nEND", [])
+    graph = build_support_graph(agent, checkpointer=InMemorySaver())
+    config = {"configurable": {"thread_id": "old-review"}}
+    initial = await graph.ainvoke({"question": "打印结果？"}, config, interrupt_before=["compose_stream"])
+    assert initial["publication_review"] == "v2"
+    await graph.aupdate_state(config, {"publication_review": True})
+
+    async def respond(system, prompt, schema):
+        assert schema.__name__ == "PublicationReview"
+        return schema.model_validate({"checks": [decision(text=CLAIM, evidence=["D1.1"])]})
+
+    provider.generate = respond
+    final = await graph.ainvoke(None, config)
+    assert CLAIM in final["result"]["answer"]
 
 
 @pytest.mark.parametrize("replies", [
