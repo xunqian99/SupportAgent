@@ -41,6 +41,7 @@ limits.evidence_requirements 是待核实的要点，按问题需要逐项覆盖
 
 
 PIPELINES = {
+    "semantic_review": RAG_V5_FORMAT,
     "semantic": RAG_V5_FORMAT, "semantic_v4": RAG_V4_FORMAT, "semantic_v3": RAG_V3_FORMAT,
     "semantic_v2": RAG_V2_FORMAT, "semantic_v1": RAG_FORMAT,
 }

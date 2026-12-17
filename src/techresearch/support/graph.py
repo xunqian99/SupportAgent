@@ -21,6 +21,7 @@ from . import (
     evidence_brief,
     grounded_answer,
     manual_terms,
+    publication_review,
     query_plan,
     rag_policy,
     semantic_rag,
@@ -171,6 +172,7 @@ class SupportGraphState(TypedDict, total=False):
     sampling_stopped: bool
     grounded_answers: bool
     grounded_format: str
+    publication_review: bool
     manual_terms: bool
     answer_review: str
     evidence_guidance: bool
@@ -446,6 +448,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             "sampling_stopped": False,
             "grounded_answers": getattr(engine, "grounded_answers", False),
             "grounded_format": answer_format,
+            "publication_review": semantic and config.support_rag_pipeline == "semantic_review",
             "partial_guidance": getattr(engine, "partial_guidance", False),
             "answer_review": getattr(engine, "answer_review", "off"),
             "evidence_guidance": getattr(engine, "answer_review", "off") != "off",
@@ -1136,6 +1139,9 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         request = {"request_sha256": built.metadata["request_sha256"]}
         if grounded:
             metadata["compose_format"] = request["compose_format"] = answer_format
+        reviewing = grounded and answer_format == grounded_answer.RAG_V5_FORMAT and state.get("publication_review")
+        if reviewing:
+            metadata["publication_review"] = request["publication_review"] = "v1"
         if plan is not None:
             request["compose_format"] = FORMAT_VERSION
             request["render_plan_sha256"] = request_hash({
@@ -1152,13 +1158,19 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         if saved is None:
             async def compose():
                 source = engine.provider.stream_text(compose_system, built.prompt)
-                renderer = grounded_answer.GroundedAnswer.from_format(
-                    built.prompt, actual_catalog, answer_format, boundaries=boundaries,
-                ) if grounded else None
+                renderer = None
+                if reviewing:
+                    renderer = publication_review.ReviewedAnswer(built.prompt, actual_catalog)
+                elif grounded:
+                    renderer = grounded_answer.GroundedAnswer.from_format(
+                        built.prompt, actual_catalog, answer_format, boundaries=boundaries,
+                    )
                 if plan is not None:
                     source = render_task_answer(source, plan)
                 elif general:
                     source = semantic_rag.general_reply(source)
+                elif reviewing:
+                    source = renderer.reviewed_stream(source, engine, state, dispatch, journal, cancelled)
                 elif renderer is not None:
                     source = renderer.stream(source)
                 result = (await engine.answer_sink.collect(source) if engine.answer_sink is not None
@@ -1167,6 +1179,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                     result["supporting_quotes"] = renderer.quotes_for(result["content"])
                     if checks := getattr(renderer, "fact_checks", None):
                         result["fact_checks"] = checks
+                    if reviewing and renderer.summary:
+                        result["publication_review"] = renderer.summary
                     if renderer.gaps:
                         result["gaps"] = [*result["gaps"], *renderer.gaps]
                         result["status"] = "partial"
@@ -1177,6 +1191,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             audit_events = []
             if checks := composed.get("fact_checks"):
                 audit_events.append(("answer.fact_checks", {"records": checks}))
+            if summary := composed.get("publication_review"):
+                audit_events.append(("answer.publication_review", summary))
             if journal is not None:
                 composed = await asyncio.to_thread(journal.commit, key, request, composed, audit_events)
             else:
@@ -1184,6 +1200,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                     await emit(*event)
         else:
             composed = saved
+        if composed.get("publication_review", {}).get("charged_step"):
+            steps += 1
         review_observations = []
         if state.get("answer_review", "off") != "off" and any(row["kind"] == "runtime" for row in actual_catalog):
             referenced = set(reference_ids(composed["content"]))
@@ -1212,7 +1230,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             packet = review_packet(state["question"], state["composed"]["content"], valid,
                                    state.get("review_observations", []))
             warnings = rule_gaps(packet)
-            if mode == "model":
+            if mode == "model" and not state.get("publication_review"):
                 if gaps or reference_gaps:
                     support = "unverified"
                 elif not cancelled():

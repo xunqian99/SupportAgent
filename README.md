@@ -81,7 +81,7 @@ flowchart TD
 | 可选配置 | 默认值 | 用途 |
 | --- | --- | --- |
 | `SUPPORT_QUALITY_MODE` | `false` | 仅聊天 Worker 使用 Qwen4-Max、原生结构化决策、正文思考、查询规划、混合重排和引用校验。需要相应的模型权限，可能增加费用 |
-| `SUPPORT_RAG_PIPELINE` | `semantic` | 纯文档问答默认使用第五版发布协议。`semantic_v4`、`semantic_v3`、`semantic_v2` 和 `semantic_v1` 保留相应版本的回答流程，`legacy` 使用旧的检索规划和回答协议 |
+| `SUPPORT_RAG_PIPELINE` | `semantic` | 纯文档问答默认使用第五版发布协议。`semantic_review` 额外启用一次按需模型复核。`semantic_v4`、`semantic_v3`、`semantic_v2` 和 `semantic_v1` 保留相应版本的回答流程，`legacy` 使用旧的检索规划和回答协议 |
 | `SUPPORT_CHUNK_POLICY` | `section_window_v1` | 仅影响新解析的资料。`parent_child_v1` 按定义划分父段并检索子块，`block_v1` 保留单块模式 |
 | `SUPPORT_QUERY_PLANNING` | `true` | 与 `SUPPORT_GROUNDED_ANSWERS` 同时开启时启用语义规划。关闭后使用原有动作协议 |
 | `SUPPORT_FAQ_ENTRIES` | `[]` | 按用户登记已审核的提问和原文片段。空列表关闭 FAQ |
@@ -105,6 +105,8 @@ flowchart TD
 第五版在原有的生成请求中，让模型单独列出参数名、默认值、单位和引用编号。服务端从已送达的手册原文独立提取声明，核对后再把结论发到回答流。例子中出现的 `True` 不能推翻同一参数的 `Default: Disabled`。核验事件 `answer.fact_checks` 记录行号、判定、原因和引用编号。非标准句式可能无法识别。[查看默认值核验范围和测试结果](docs/RAG_QUALITY.md#第五版默认值核验)。
 
 第五版继续支持[同一参数的相邻段落和括号等价时长](docs/RAG_QUALITY.md#第四版回答发布回放)。这些检查都在本地完成，不增加模型调用。旧检查点按创建时的版本恢复。需要回退新问答时，可设置 `SUPPORT_RAG_PIPELINE=semantic_v4` 并重启聊天 Worker。
+
+设置 `SUPPORT_RAG_PIPELINE=semantic_review` 并重启聊天 Worker，可在第五版文档回答发布前复核被拦下的普通事实。此模式先缓冲本轮正文，因此首段显示会变晚。有可复核的句子时，额外向当前模型发送原问题、最多四条候选及对应的局部原文，消耗一次决策预算。不重复检索，不叠加发布后的模型复核。模型只能选取原句或缩短句子，程序回查选中的原文坐标后，最多在原正文前补四条。失败时保留原回答。事件 `answer.publication_review` 记录复核状态和行号。[查看实测开销和限制](docs/RAG_QUALITY.md#文档回答发布前的模型复核)。
 
 回答优先引用直接依据。两个段落共同解释同一接口时，分别展示各自的原文位置。数值、单位和必要条件须有直接出处。正文最多八条，前七条依次送出，最后一个位置优先留给排名靠前的证据。核验通过只能说明引用与关键字面信息可追溯，无法保证语义完全正确。见[第三版离线回放](docs/RAG_QUALITY.md#第三版回答发布回放)。
 
