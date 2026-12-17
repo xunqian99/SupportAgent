@@ -1,11 +1,11 @@
 """Bounded document-only claims and their immutable, prompt-local evidence."""
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from fractions import Fraction
 
 from .citation_format import checked_quotes
-from .default_facts import DefaultRecord, check_default, parse_record
+from .default_facts import _DEFAULT, DefaultRecord, check_default, parse_record
 from .grounded_answer import MAX_LINE, _displayable, _line_selection, _markers
 from .rag_answer import _technical_text, passage_quotes
 from .rag_policy import _CREDENTIAL
@@ -82,6 +82,7 @@ class BoundClaim:
     primary: tuple[Passage, ...]
     context: tuple[Passage, ...]
     subject: str | None
+    extract: Passage | None = None
 
     @property
     def receipts(self):
@@ -239,6 +240,43 @@ def _missing_subjects(text, source):
 
 class StructuralValidator:
     """Enforce typed facts and literals before any semantic decision."""
+
+    @staticmethod
+    def extract_default(bound, binder):
+        """When a declaration cannot be proved, offer only the intact source sentence.
+
+        Never endorse the generated assignment. The source itself must name the
+        default and match its scalar, including any version or duration.
+        """
+        c, main = bound.claim, bound.primary[0]
+        if len(bound.primary) != 1 or len(_DEFAULT.findall(main.text)) != 1:
+            return None
+        scalars = _scalars(c.text)
+        if not scalars or not _literal_form(c.text, main.text):
+            return None
+        matches = [p for p in binder.sentences(bound)
+                   if _DEFAULT.search(p.text) and _scalars(p.text) == scalars]
+        if len(matches) != 1:
+            return None
+        sentence = matches[0]
+        headings = list(_DEFINITION.finditer(main.text))
+        fields = _fields(c.text)
+        if c.record:
+            fields.add(c.record.fact.subject)
+        # Resolve an implicit "this setting" only inside a single unambiguous definition.
+        subject = ""
+        if fields and not fields <= _fields(sentence.text):
+            if (len(headings) != 1 or fields != {headings[0][1]}
+                    or main.span["start"] + headings[0].end() > sentence.span["start"]
+                    or _fields(main.text[headings[0].start(1):]) - fields):
+                return None
+            subject = headings[0][1] + " "
+        elif len(headings) > 1:
+            return None
+        text = subject + "原文写道“" + " ".join(sentence.text.split()) + "”"
+        if not _displayable(text) or binder.private(text):
+            return None
+        return replace(bound, claim=replace(c, text=text), extract=sentence)
 
     @staticmethod
     def reject_reason(bound):

@@ -64,6 +64,8 @@ class SemanticReviewer:
             passages.update(zip(evidence, (p.text for p in item.primary), strict=True))
             ids = []
             for p in binder.sentences(item):
+                if item.extract and p != item.extract:
+                    continue
                 location = (p.key, p.span["start"], p.span["end"])
                 sid = lookup.setdefault(location, f"S{len(lookup) + 1}")
                 self.quotes[sid] = p
@@ -112,7 +114,7 @@ class AnswerAssembler:
 
     def _render(self, row):
         bound = self.reviewer.bound[row.claim_id]
-        if row.action == "quote":
+        if row.action == "quote" and not bound.extract:
             p = self.reviewer.quotes[row.quote_id]
             text = "原文写道“" + " ".join(p.text.split()) + "”"
             receipts = [(p.key, p.span)]
@@ -187,17 +189,21 @@ class FullReviewAnswer:
             claim = parser.parse(i, line)
             bound = self.binder.bind(claim) if claim else None
             reason = StructuralValidator.reject_reason(bound) if bound else "invalid_binding"
+            if reason in {"missing_declaration", "unverified_default"}:
+                if extracted := StructuralValidator.extract_default(bound, self.binder):
+                    bound, reason = extracted, None
             if not reason:
                 claims[claim.id] = bound
             self.fact_checks.append(dict(line=i, verdict="unknown" if reason else "bound",
-                                         reason=reason or "bound_for_review",
+                                         reason=reason or ("source_only" if bound.extract else "bound_for_review"),
                                          evidence=list(claim.labels) if claim else []))
         return SemanticReviewer(self.question, self.requirements, claims, self.binder), finished
 
     async def _fallback(self, reviewer):
         async def safe_lines():
             for item in reviewer.bound.values():
-                yield item.claim.raw + "\n"
+                if not item.extract:
+                    yield item.claim.raw + "\n"
             yield "END"
 
         text = "".join([s async for s in self.baseline.stream(safe_lines())])

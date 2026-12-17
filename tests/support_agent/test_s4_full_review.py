@@ -289,6 +289,25 @@ def test_inline_punctuation_requires_evidence_and_does_not_allow_markdown_headin
     assert not build_renderer([(source, 0, "v")]).prepare("# " + text)[0].bound
 
 
+def test_uncertain_default_can_only_offer_the_exact_versioned_sentence():
+    source = "The sensor is enabled by default since version 4.8."
+    text = "传感器自 4.8 版起默认启用 [D1.1]\nEND"
+    renderer = build_renderer([(source, 0, "v")])
+    review, _ = renderer.prepare(text)
+    assert review.bound["C1"].extract.text == source
+    assert source in review.packet["claims"][0]["text"] and "传感器" not in str(review.packet)
+    assert not build_renderer([(source, 0, "v")]).prepare(text.replace("4.8", "4.9"))[0].bound
+
+
+def test_implicit_default_must_match_one_field_and_one_value():
+    source = "Tool.\n\nbatch_limit\n\n¶\n\nSize of one batch. By default, this option is set to 8."
+    text = '{"subject":"batch_limit","relation":"default_value","value":8,"evidence":"D1.1"}\nEND'
+    review = build_renderer([(source, 0, "v")]).prepare(text)[0]
+    assert "batch_limit 原文写道" in review.bound["C1"].claim.text
+    for wrong in [text.replace("8", "7"), text.replace("batch_limit", "other_size")]:
+        assert not build_renderer([(source, 0, "v")]).prepare(wrong)[0].bound
+
+
 async def test_source_removal_before_delta_and_no_duplicate_on_ambiguous_send():
     from types import SimpleNamespace
 
