@@ -3,7 +3,7 @@
 import json
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from ..providers import ProviderError
 from .citation_format import checked_quotes
@@ -23,6 +23,7 @@ supported + keep 仅在整句有依据、直接回答问题且无冲突时使用
 只看用户原问。规划擅自增加的额外细节标 out_of_scope，不能因未回答这些细节而判 partial。
 即使内容真实，无法帮助回答用户所问的扩展也标 irrelevant。不得把原文可能发生的结果改为确定结果。
 partial + quote 混合句部分成立时，从该句的 quote_ids 选择一个能独立回答问题且保留必要条件的完整原句，填入 quote_id。无适合原句用 unsupported + drop。
+选原句后，按 quotes 中实际展示的原文和标题重新判断覆盖，不能计入被替换的内容。保留适用条件或例外有助于准确回答。
 unsupported + drop 缺少依据、矛盾、漏掉限制或添加排他推断且无可用原句时删除。irrelevant + drop 删除无关扩展。
 除 quote 外 quote_id 一律填空字符串。若原文只说“如果”，不能推出“只有”，不能从示例推出必须。
 coverage 按 requirements 原序逐项给出。claim_ids 只列最终保留或替换且直接回答该项的编号。
@@ -57,7 +58,7 @@ class SemanticReviewer:
 
     def __init__(self, question, requirements, bound, binder):
         self.requirements, self.bound = requirements, bound
-        self.quotes, self.allowed = {}, {}
+        self.quotes, self.allowed, self.headings = {}, {}, {}
         passages, claims, lookup, contexts = {}, [], {}, {}
         for key, item in bound.items():
             evidence = list(item.claim.labels)
@@ -66,9 +67,12 @@ class SemanticReviewer:
             for p in binder.sentences(item):
                 if item.extract and p != item.extract:
                     continue
-                location = (p.key, p.span["start"], p.span["end"])
+                heading = binder.quote_heading(p, item)
+                location = (p.key, p.span["start"], p.span["end"], heading.span["start"] if heading else None)
                 sid = lookup.setdefault(location, f"S{len(lookup) + 1}")
                 self.quotes[sid] = p
+                if heading:
+                    self.headings[sid] = heading
                 ids.append(sid)
             self.allowed[key] = ids
             context = [contexts.setdefault(p.text, f"H{len(contexts) + 1}") for p in item.context]
@@ -76,7 +80,12 @@ class SemanticReviewer:
                                context=context, evidence=evidence, quote_ids=ids))
         self.packet = dict(question=question, requirements=requirements, claims=claims, passages=passages,
                            context={label: text for text, label in contexts.items()},
-                           quotes={sid: p.text for sid, p in self.quotes.items()})
+                           quotes={sid: self.quote_text(sid) for sid in self.quotes})
+
+    def quote_text(self, sid):
+        heading = self.headings.get(sid)
+        prefix = heading.text + " " if heading else ""
+        return prefix + "原文写道“" + " ".join(self.quotes[sid].text.split()) + "”"
 
     def evaluate(self, response):
         """Validate the entire protocol before applying even one action."""
@@ -116,8 +125,10 @@ class AnswerAssembler:
         bound = self.reviewer.bound[row.claim_id]
         if row.action == "quote" and not bound.extract:
             p = self.reviewer.quotes[row.quote_id]
-            text = "原文写道“" + " ".join(p.text.split()) + "”"
+            text = self.reviewer.quote_text(row.quote_id)
             receipts = [(p.key, p.span)]
+            if heading := self.reviewer.headings.get(row.quote_id):
+                receipts.insert(0, (heading.key, heading.span))
         else:
             text, receipts = bound.claim.text, bound.receipts
         if not self.binder.verified(receipts):
@@ -250,8 +261,17 @@ class FullReviewAnswer:
                             candidates=[b.claim.line for b in reviewer.bound.values()], accepted=[], coverage=[],
                             decisions=[{"line": c["line"], "reason": c["reason"], "evidence": c["evidence"]}
                                        for c in self.fact_checks if c["verdict"] != "bound"])
-        if "review" in outcome:
-            review = FullReview.model_validate(outcome["review"])
+        review = None
+        if outcome["status"] == "reviewed" and "review" in outcome:
+            # A journal hit bypasses provider-side validation. Check all
+            # claim/quote permissions before using a restored verdict too.
+            try:
+                candidate = FullReview.model_validate(outcome["review"])
+                if reviewer.evaluate(candidate):
+                    review = candidate
+            except ValidationError:
+                pass
+        if review is not None:
             assembler = AnswerAssembler(self.binder, reviewer)
             text = assembler.assemble(review)
             self.gaps.extend(assembler.gaps)

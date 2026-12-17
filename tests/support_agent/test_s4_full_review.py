@@ -228,6 +228,71 @@ def test_review_cannot_launder_quotes_between_claims():
                                     coverage=[coverage(1, 1, 2)]))
 
 
+def test_grouped_labels_resolve_individually_in_original_order():
+    parts = [(SOURCE + "\n\nThe timestamp is returned in the response.", 0, "v")]
+    renderer = build_renderer(parts)
+    for labels in ("[D1.2,D1.1]", "[D1.2， D1.1]", "[D1.2][D1.1]"):
+        review, _ = renderer.prepare(f"[Q1] 返回时间戳。{labels}\nEND")
+        assert review.packet["claims"][0]["evidence"] == ["D1.2", "D1.1"]
+    for invalid in ("[D1.1,D1.1]", "[D1.1,D1.3]", "[D1.1,O1]", "[D1.1,D1.2,D1.1]"):
+        assert not renderer.prepare(f"返回时间戳 {invalid}\nEND")[0].bound
+
+
+def test_direct_code_assignment_needs_one_complete_witness():
+    first = "The save_item method allows callers to disable writes by passing skip_write.\n\n"
+    code = "result = store.save_item(data, skip_write=True, poll_mode=False)"
+    claim = "单次 save_item 调用可以传 skip_write=True [D1.1][D1.2]\nEND"
+    review, _ = build_renderer([(first + code, 0, "v")]).prepare(claim)
+    assert len(review.bound["C1"].receipts) == 2
+    for invalid in ("other_item ¶\n\n" + code, code.replace("save_item", "other_item"),
+                    code.replace("skip_write=True", "skip_write=False, archive=True")):
+        assert not build_renderer([(first + invalid, 0, "v")]).prepare(claim)[0].bound
+    assert not build_renderer([(first, 0, "v"), (code, len(first), "v")]).prepare(
+        claim.replace("D1.2", "D2.1"))[0].bound
+
+
+@pytest.mark.parametrize("wrong", [
+    "skip_write=False", "poll_mode=True", "min_size=9", "max_size=2", "max_size 为 2", "fake=True",
+])
+def test_typed_arguments_cannot_swap_values_in_a_single_line(wrong):
+    code = "store.save(skip_write=True, poll_mode=False, min_size=2, max_size=9)"
+    assert not build_renderer([(code, 0, "v")]).prepare(f"可以传 {wrong} [D1.1]\nEND")[0].bound
+
+
+def test_additional_numeric_literal_needs_its_own_proof_in_the_same_example():
+    source = "@register(watch=True)\ndef job():\n    client.send_event({'level': 50})"
+    draft = "示例使用 watch=True 注册后，调用 client.send_event 发送 level 50 [D1.1]\nEND"
+    assert build_renderer([(source, 0, "v")]).prepare(draft)[0].bound
+    assert not build_renderer([(source, 0, "v")]).prepare(draft.replace("50", "90"))[0].bound
+
+
+@pytest.mark.parametrize("value,valid", [
+    ("1 MiB", True), ("1024 KiB", True), ("1 MB", False), ("1 Mib", False), ("1%", False), ("1", False),
+])
+def test_size_is_not_a_unitless_number_or_percentage(value, valid):
+    renderer = build_renderer([("The storage limit is 1 MiB.", 0, "v")])
+    assert bool(renderer.prepare(f"存储上限为 {value} [D1.1]\nEND")[0].bound) is valid
+
+
+def test_source_substitution_keeps_only_a_verified_local_heading():
+    from techresearch.support.full_review import AnswerAssembler, FullReview
+
+    sentence = "When enabled, the scanner processes delayed uploads."
+    for heading in ("scan_late ¶\n\n", "scan_late ¶\n\nanother_field ¶\n\n", ""):
+        renderer = build_renderer([(heading + sentence, 0, "v")])
+        review, _ = renderer.prepare("scan_late 会扫描所有上传 [D1.1]\nEND")
+        checked = FullReview(checks=[check(1, "partial", "quote", "S1")], coverage=[coverage(1, 1)])
+        assembler = AnswerAssembler(renderer.binder, review)
+        text = assembler.assemble(checked)
+        assert sentence in text and "所有" not in text
+        single = heading.count("¶") == 1
+        assert ("scan_late" in review.packet["quotes"]["S1"]) == single
+        assert ("scan_late" in text) == single
+        receipts = assembler.witnesses[text]
+        assert [p["quote"] for _, p in receipts] == (["scan_late", sentence] if single else [sentence])
+        assert renderer.binder.verified(receipts)
+
+
 def test_expansion_preserves_safe_boolean_values_and_rejects_credentials():
     from techresearch.support.semantic_rag import FullRetrievalPlan
 
@@ -328,3 +393,23 @@ async def test_source_removal_before_delta_and_no_duplicate_on_ambiguous_send():
     )]
     assert FACT not in str(output) and renderer.summary["status"] == "source_changed"
     assert renderer.summary["charged_step"] and not renderer.witnesses
+
+
+async def test_journal_result_is_checked_again_before_publication():
+    from types import SimpleNamespace
+
+    from scripts.replay_full_review import stream
+
+    async def dispatch(*args):
+        # Restoring an outcome must not skip claim authorization.
+        return dict(status="reviewed", charged_step=True,
+                    review=dict(checks=[check(1, "partial", "quote", "S88")], coverage=[coverage(1, 1)]))
+
+    agent = SimpleNamespace(counter=SimpleNamespace(count=len), dispatcher=None, provider=SimpleNamespace(),
+                            call_profile=lambda: {})
+    renderer = build_renderer([(SOURCE, 0, "v")])
+    output = [s async for s in renderer.reviewed_stream(
+        stream(FACT + " [D1.1]\nEND"), agent, dict(steps=1, max_steps=2), dispatch, None, lambda: False,
+    )]
+    assert FACT in output[0] and renderer.summary["status"] == "invalid_review"
+    assert "复核" in str(renderer.gaps)

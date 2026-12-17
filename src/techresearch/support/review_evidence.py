@@ -6,7 +6,7 @@ from fractions import Fraction
 
 from .citation_format import checked_quotes
 from .default_facts import _DEFAULT, DefaultRecord, check_default, parse_record
-from .grounded_answer import MAX_LINE, _displayable, _line_selection, _markers
+from .grounded_answer import _TIME, MAX_LINE, _displayable, _line_selection, _markers
 from .rag_answer import _technical_text, passage_quotes
 from .rag_policy import _CREDENTIAL
 from .rag_publication import _INLINE_HASH, _MILLISECONDS, Passage, _literal_form
@@ -14,6 +14,7 @@ from .semantic_evidence import Verdict
 
 _PREFIX = re.compile(r"^\[(Q[1-8](?:\s*[,，]\s*Q[1-8])*)\]\s*")
 _LABEL = re.compile(r"D[1-9]\d?\.[1-9]\d{0,2}")
+_LABEL_PAIR = re.compile(rf"\[({_LABEL.pattern})\s*[,，]\s*({_LABEL.pattern})\](?=[。.]?$)")
 # A signature can span several numbered paragraphs. Only a complete header
 # (with closing parenthesis) can identify the subject of a scalar.
 _DEFINITION = re.compile(
@@ -25,9 +26,15 @@ _OPEN = re.compile(r"(?:^|\n\s*\n)([A-Za-z_][\w.]*)\s*\([^()]{0,500}\Z", re.ASCI
 _OPTION = re.compile(r"(?m)^[ \t]*(--[A-Za-z][\w-]*)(?:=\S*)?[ \t]*\r?$", re.ASCII)
 _BOUNDARY = re.compile(r"(?<=[。！？])|(?<=[.!?])(?=\s|$)|\r?\n\s*\r?\n")
 _NUMBER = re.compile(r"-?\d+(?:\.\d+)*")
+_QUANTITY = re.compile(
+    r"(?<![\w.])(-?\d+(?:\.\d+)?)[ \t]*(%|％|(?:[kmgtpKMGTP]i?)?[bB]|bytes?|bits?|字节|比特)(?!\w)",
+    re.ASCII,
+)
 # Normalize prose numbers for comparison only. Never change source text or coordinates.
 _ZERO = re.compile(r"\bzero\b|(?<![零一二三四五六七八九十])零(?![零一二三四五六七八九十])", re.I | re.ASCII)
 _BOOL = re.compile(r"\b(?:true|false)\b", re.ASCII | re.I)
+_ASSIGNMENT = re.compile(r"(?<![\w.])([a-zA-Z_][\w.]*)[ \t]*=[ \t]*", re.ASCII)
+_CALL = re.compile(r"\b([a-zA-Z_]\w*)\s*\(", re.ASCII)
 _NEW_SECTION = re.compile(r"^(?:#{1,6}\s|[^\n]{1,100}[¶#]\s*(?:\n|$)|--[a-zA-Z])")
 
 
@@ -63,7 +70,7 @@ class ClaimParser:
         record = parse_record(line) if line.startswith("{") else None
         if line.startswith("{") and not record:
             return None
-        parts = _line_selection(record.line() if record else line)
+        parts = _line_selection(record.line() if record else _LABEL_PAIR.sub(r"[\1][\2]", line))
         items = parts if isinstance(parts, tuple) else (parts,)
         if not all(item and len(item) == 3 and type(item[1]) is int for item in items):
             return None
@@ -212,6 +219,22 @@ class EvidenceBinder:
                 if not self.private(part.text):
                     yield part
 
+    def quote_heading(self, sentence, bound):
+        """Keep a unique field heading with its sentence, never a generated subject."""
+        for p in bound.primary:
+            if (p.key != sentence.key or p.span["start"] > sentence.span["start"]
+                    or p.span["end"] < sentence.span["end"]):
+                continue
+            headings = list(_DEFINITION.finditer(p.text))
+            if len(headings) != 1:
+                return None
+            heading = headings[0]
+            if (p.span["start"] + heading.end() <= sentence.span["start"]
+                    and heading[1] in _fields(bound.claim.text) and heading[1] not in _fields(sentence.text)
+                    and _displayable(heading[1]) and not self.private(heading[1])):
+                return _slice(p, *heading.span(1))
+        return None
+
     def verified(self, receipts):
         return bool(receipts) and all(
             key in self.entries and checked_quotes(self.entries[key]["citation"], [span]) == [span]
@@ -221,7 +244,19 @@ class EvidenceBinder:
 
 def _scalars(text):
     values = set()
-    for item in _markers(_ZERO.sub("0", text)):
+
+    def quantity(match):
+        number, unit = match.groups()
+        if unit in {"%", "％"}:
+            values.add(("percent", Fraction(number)))
+        else:
+            unit = {"bytes": "B", "byte": "B", "字节": "B", "bits": "b", "bit": "b", "比特": "b"}.get(unit, unit)
+            scale = 1024 if "i" in unit else 1000
+            power = 1 + "KMGTP".index(unit[0].upper()) if len(unit) > 1 else 0
+            values.add(("bits", Fraction(number) * scale**power * (8 if unit.endswith("B") else 1)))
+        return " "
+
+    for item in _markers(_QUANTITY.sub(quantity, _ZERO.sub("0", text))):
         if isinstance(item, tuple):
             values.add(("duration", Fraction(item[0]) * _MILLISECONDS[item[1]]))
         elif _NUMBER.fullmatch(item):
@@ -236,6 +271,49 @@ def _fields(text):
 
 def _missing_subjects(text, source):
     return _fields(text) - _fields(source)
+
+
+def _assignments(text):
+    """Read name=value literals without conflating adjacent arguments in a call."""
+    pairs = set()
+    for match in _ASSIGNMENT.finditer(text):
+        start = match.end()
+        value = (_TIME.match(text, start) or _QUANTITY.match(text, start)
+                 or _BOOL.match(text, start) or _NUMBER.match(text, start))
+        if value and not re.match(r"\w|\.\w", text[value.end():], re.ASCII):
+            pairs.update((match[1], scalar) for scalar in _scalars(value[0]))
+    return pairs
+
+
+def _code_witness(bound, values, subjects):
+    """A single directly cited line must contain the whole named assignment."""
+    requested = _assignments(bound.claim.text)
+    first, *others = bound.primary
+    if not requested:
+        # Natural language may describe a single named argument. If that
+        # argument has an explicit literal, another parameter cannot supply it.
+        pairs = _assignments(first.text)
+        names = {name for name, _ in pairs} & subjects
+        if len(names) == 1 and not values <= {v for name, v in pairs if name in names}:
+            return False
+        return None
+    passages = [first]
+    if others:
+        other = others[0]
+        if (other.key == first.key and first.span["end"] == other.span["start"]
+                and not _DEFINITION.search(other.text) and not _OPTION.search(other.text)
+                and not _NEW_SECTION.match(other.text.lstrip())):
+            passages.append(other)
+    assigned = set()
+    for p in passages:
+        for line in p.text.splitlines():
+            pairs = _assignments(line)
+            assigned.update(pairs)
+            if (requested <= pairs and values == {v for _, v in requested}
+                    and subjects <= _fields(line) | set(_CALL.findall(line))):
+                return True
+    # Prose may still specify a value without using assignment syntax.
+    return False if assigned and not requested <= assigned else None
 
 
 class StructuralValidator:
@@ -297,6 +375,8 @@ class StructuralValidator:
             return None
         # Do not borrow a number from an adjacent heading, secondary citation or another field.
         subjects = _fields(c.text)
+        if (witness := _code_witness(bound, values, subjects)) is not None:
+            return None if witness else "scalar_mismatch"
         # A scalar cannot borrow the identifier of a separate definition within the same passage.
         sections = list(_DEFINITION.finditer(main.text))
         if bound.subject and not sections:
