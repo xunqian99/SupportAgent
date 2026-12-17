@@ -52,7 +52,7 @@ class Settings(BaseSettings):
     support_decision_json_schema: bool = False
     support_retrieval_scheme: Literal["hybrid", "hybrid_rerank", "auto"] = "hybrid"
     support_query_planning: bool = True
-    support_rag_pipeline: Literal["semantic", "semantic_v3", "semantic_v2", "semantic_v1", "legacy"] = "semantic"
+    support_rag_pipeline: Literal["semantic", "semantic_v4", "semantic_v3", "semantic_v2", "semantic_v1", "legacy"] = "semantic"
     support_chunk_policy: Literal["section_window_v1", "parent_child_v1", "block_v1"] = "section_window_v1"
     support_faq_entries: list[ApprovedFAQ] = Field(default_factory=list, max_length=500, repr=False)
     support_faq_cache_ttl_seconds: int = Field(default=0, ge=0, le=86400)

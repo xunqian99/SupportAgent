@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 from fractions import Fraction
 
+from .default_facts import check_default, parse_record
 from .grounded_answer import _TIME, MAX_RECORDS, _displayable, _markers
 from .passages import passage_span
 from .rag_answer import (
@@ -288,3 +289,59 @@ class DefinitionAnswer(DocumentAnswer):
             return proof
         earlier = Passage(key, current.version, *previous)
         return _definition(statement, earlier, current) or proof
+
+
+class FactAnswer(DefinitionAnswer):
+    """One pre-publication gate shared by structured, prose and legacy fact lines."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fact_checks = []
+        self._line = 0
+
+    def _accept(self, raw):
+        self._line += 1
+        self._record = None
+        line = raw.strip()
+        if line.startswith("{"):
+            record = parse_record(line)
+            if record is None:
+                self._audit("unknown", "invalid_record")
+                self._reject()
+                return None
+            self._record = record.fact
+            line = record.line()
+        return super()._accept(line)
+
+    def _audit(self, verdict, reason, items=()):
+        if len(self.fact_checks) < 64:
+            self.fact_checks.append({
+                "line": self._line, "verdict": verdict, "reason": reason,
+                "evidence": [f"{key}.{number}" for key, number, _ in items
+                             if re.fullmatch(r"D[1-9][0-9]?", key) and 1 <= number <= 999],
+            })
+
+    def _references(self, items, statement):
+        self._decision = None
+        proof = super()._references(items, statement)
+        if self._decision:
+            self._audit(*self._decision, items)
+        elif proof:
+            self._audit("supported", "citation_checks", items)
+        else:
+            self._audit("unknown", "unsupported_citation", items)
+        return proof
+
+    def _proof(self, items, statement, passages):
+        # A descriptive line can also carry a verified adjacent definition.
+        proof = None if self._record else super()._proof(items, statement, passages)
+        scope = list(passages)
+        for key, span in proof or ():
+            if not any(p.key == key and p.span == span for p in scope):
+                scope.append(Passage(key, self.entries[key]["citation"]["source_version_id"], span, None, ""))
+        checked = check_default(statement, scope, self._record, proof)
+        if checked is not None:
+            verdict, reason, receipts = checked
+            self._decision = verdict.name.lower(), reason
+            return receipts
+        return proof

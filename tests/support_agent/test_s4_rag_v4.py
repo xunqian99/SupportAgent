@@ -53,7 +53,9 @@ async def test_previous_passage_must_also_have_been_delivered_intact():
     assert not quotes
 
 
-@pytest.mark.parametrize("pipeline,expected", [("semantic", "support-rag-v4"), ("semantic_v3", "support-rag-v3")])
+@pytest.mark.parametrize("pipeline,expected", [
+    ("semantic", "support-rag-v5"), ("semantic_v4", "support-rag-v4"), ("semantic_v3", "support-rag-v3"),
+])
 async def test_resumption_preserves_publication_and_call_counts(session_factory, users, pipeline, expected):
     from uuid import uuid4
 
@@ -78,7 +80,7 @@ async def test_resumption_preserves_publication_and_call_counts(session_factory,
     provider.config.support_rag_pipeline = "semantic_v3" if pipeline == "semantic" else "semantic"
     final = await build_support_graph(agent, checkpointer=saver).ainvoke(None, config)
     assert final["grounded_format"] == expected
-    assert bool(final["result"]["citations"]) == (pipeline == "semantic")
+    assert bool(final["result"]["citations"]) == (pipeline != "semantic_v3")
     assert len(provider.plans) == len(provider.embed_calls) == len(provider.rerank_calls) == len(provider.streams) == 1
 
 

@@ -67,7 +67,8 @@ RAG_FORMAT = "support-rag-v1"
 RAG_V2_FORMAT = "support-rag-v2"
 RAG_V3_FORMAT = "support-rag-v3"
 RAG_V4_FORMAT = "support-rag-v4"
-RAG_FORMATS = (RAG_FORMAT, RAG_V2_FORMAT, RAG_V3_FORMAT, RAG_V4_FORMAT)
+RAG_V5_FORMAT = "support-rag-v5"
+RAG_FORMATS = (RAG_FORMAT, RAG_V2_FORMAT, RAG_V3_FORMAT, RAG_V4_FORMAT, RAG_V5_FORMAT)
 WITH_LOCAL = (LOCAL_FORMAT, AGGREGATE_FORMAT)
 WITH_STEPS = (STEP_FORMAT, *WITH_LOCAL)
 WITH_METRICS = (METRIC_FORMAT, *WITH_STEPS)
@@ -528,6 +529,10 @@ class GroundedAnswer:
     @classmethod
     def from_format(cls, prompt, catalog, version, *, boundaries=()):
         """Use the checkpoint's contract for both live rendering and offline replay."""
+        if version == RAG_V5_FORMAT:
+            from .rag_publication import FactAnswer
+
+            return FactAnswer(prompt, catalog, sourced=True, scoped=False)
         if version == RAG_V4_FORMAT:
             from .rag_publication import DefinitionAnswer
 

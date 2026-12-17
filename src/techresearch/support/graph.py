@@ -1165,6 +1165,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
                           else await collect_component(source))
                 if renderer is not None:
                     result["supporting_quotes"] = renderer.quotes_for(result["content"])
+                    if checks := getattr(renderer, "fact_checks", None):
+                        result["fact_checks"] = checks
                     if renderer.gaps:
                         result["gaps"] = [*result["gaps"], *renderer.gaps]
                         result["status"] = "partial"
@@ -1172,8 +1174,14 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
 
             composed = await dispatch("compose", key, request, compose,
                 result_status=lambda result: "failed" if result["status"] == "partial" else "succeeded")
+            audit_events = []
+            if checks := composed.get("fact_checks"):
+                audit_events.append(("answer.fact_checks", {"records": checks}))
             if journal is not None:
-                composed = await asyncio.to_thread(journal.commit, key, request, composed, [])
+                composed = await asyncio.to_thread(journal.commit, key, request, composed, audit_events)
+            else:
+                for event in audit_events:
+                    await emit(*event)
         else:
             composed = saved
         review_observations = []

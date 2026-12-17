@@ -9,7 +9,7 @@ from .agent import AgentAction
 from .checkpoints import request_hash
 from .citation_format import reference_ids
 from .context_budget import ContextBudgetError, ContextBuilder
-from .grounded_answer import RAG_FORMAT, RAG_V2_FORMAT, RAG_V3_FORMAT, RAG_V4_FORMAT
+from .grounded_answer import RAG_FORMAT, RAG_V2_FORMAT, RAG_V3_FORMAT, RAG_V4_FORMAT, RAG_V5_FORMAT
 from .rag_policy import _CREDENTIAL, checked_labels, ranked_limit
 from .rag_policy import RetrievalPlan as PlanV1
 
@@ -41,7 +41,7 @@ limits.evidence_requirements 是待核实的要点，按问题需要逐项覆盖
 
 
 PIPELINES = {
-    "semantic": RAG_V4_FORMAT, "semantic_v3": RAG_V3_FORMAT,
+    "semantic": RAG_V5_FORMAT, "semantic_v4": RAG_V4_FORMAT, "semantic_v3": RAG_V3_FORMAT,
     "semantic_v2": RAG_V2_FORMAT, "semantic_v1": RAG_FORMAT,
 }
 DOCUMENT_PROMPTS = {
@@ -53,6 +53,13 @@ DOCUMENT_PROMPTS = {
 数字和条件要与所属对象一起引用，不同对象分行表达。保留代码字面量原有大小写。""",
 }
 DOCUMENT_PROMPTS[RAG_V4_FORMAT] = DOCUMENT_PROMPTS[RAG_V3_FORMAT]
+DOCUMENT_PROMPTS[RAG_V5_FORMAT] = DOCUMENT_PROMPTS[RAG_V4_FORMAT] + """
+参数的明确布尔、数字、时长或空值默认值，单独输出一行 JSON 代替该条文字，程序核验后生成正文。
+格式为 {"subject":"参数原名","relation":"default_value","value":false,"evidence":"D1.1"}。
+value 用原文对应的 JSON 布尔值、数字或 null，时长数字另加 unit 字段，取 ms、s、min、h 或 d。
+引用直接声明该参数默认值的段号，标题与声明分开时 evidence 可用两个段号组成的数组。
+示例、条件分支、某个版本或部署的取值不能当作通用默认值。有条件的结论用普通引用行保留具体限制。
+其他事实和建议沿用原有逐行格式。不要为同一默认值重复输出文字。"""
 FOCUSED_PLANNING = PLANNING + """
 只提取问题明确要求的要点，不在要点中预填结论或加入额外主题。
 对 missing，missing_evidence 只列资料名称，evidence_requirements 改列为核对所需的最少字段名。
@@ -188,7 +195,8 @@ async def decide(engine, state, dispatch, journal, emit):
         return update
     version = state["grounded_format"]
     system = {RAG_FORMAT: SYSTEM, RAG_V2_FORMAT: PLANNING,
-              RAG_V3_FORMAT: FOCUSED_PLANNING, RAG_V4_FORMAT: FOCUSED_PLANNING}[version]
+              RAG_V3_FORMAT: FOCUSED_PLANNING, RAG_V4_FORMAT: FOCUSED_PLANNING,
+              RAG_V5_FORMAT: FOCUSED_PLANNING}[version]
     schema = PlanV1 if version == RAG_FORMAT else RetrievalPlan
     built = build_request(engine, state, system, schema)
     request = {"request_sha256": built.metadata["request_sha256"]}
