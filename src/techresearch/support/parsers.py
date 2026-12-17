@@ -81,6 +81,7 @@ class _Builder:
         self.parts: list[str] = []
         self.blocks: list[ContentBlock] = []
         self.headings: list[tuple[int, str]] = []
+        self.definition: str | None = None
         self.length = 0
 
     def add(self, kind: str, text: str, *, level: int = 0, **metadata):
@@ -91,6 +92,8 @@ class _Builder:
             self.headings = [(rank, title) for rank, title in self.headings if rank < level]
             self.headings.append((level, text))
         start = self.length + (2 if self.parts else 0)
+        if self.definition:
+            metadata.setdefault("parser_label", self.definition)
         self.blocks.append(
             ContentBlock(
                 block_id=f"b{len(self.blocks):06d}",
@@ -270,11 +273,19 @@ def _html(text: str, builder: _Builder):
         elif node.name == "p":
             builder.add("paragraph", node.get_text(" ", strip=True))
         else:
+            enclosing = builder.definition
             for child in node.children:
                 if isinstance(child, Tag):
+                    # Keep the exact normalized text, including inline signature
+                    # fragments. Nested field lists belong to the outer definition
+                    # unless they declare a separately addressable definition.
+                    if (node.name == "dl" and child.name == "dt"
+                            and (not enclosing or child.has_attr("id"))):
+                        builder.definition = f"definition:b{len(builder.blocks):06d}"
                     visit(child)
                 elif str(child).strip():
                     builder.add("paragraph", str(child))
+            builder.definition = enclosing
 
     visit(root)
 
@@ -301,7 +312,7 @@ def parse_text(
         parser = {"name": "markdown-it-py", "version": version("markdown-it-py")}
     elif kind in {"text/html", "application/xhtml+xml"}:
         _html(text, builder)
-        parser = {"name": "beautifulsoup4", "version": version("beautifulsoup4")}
+        parser = {"name": "beautifulsoup4", "version": version("beautifulsoup4"), "definitions": "dl_v1"}
     else:
         builder.add("paragraph", text.rstrip("\n"))
         parser = {"name": "plain-text", "version": "1"}

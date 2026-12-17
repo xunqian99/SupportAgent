@@ -15,7 +15,8 @@ import jieba
 from sqlalchemy import select
 
 from ..storage import SupportChunk, SupportSourceVersion
-from .retrieval import SupportRetrievalService, tokenize, validate_embedding_profile
+from . import lexical
+from .retrieval import SupportRetrievalService, validate_embedding_profile
 from .review import SupportReviewService, _version_ids
 
 SCHEMA = "support-retrieval-index-snapshot-v1"
@@ -97,7 +98,7 @@ def lexical_profile() -> dict:
         "dictionary_sha256": dictionary_digest,
         "active_dictionary_sha256": hashlib.sha256(_canonical(jieba.dt.FREQ)).hexdigest(),
         "active_dictionary_total": jieba.dt.total,
-        "implementation_sha256": hashlib.sha256(getsource(tokenize).encode("utf-8")).hexdigest(),
+        "implementation_sha256": hashlib.sha256(getsource(lexical).encode("utf-8")).hexdigest(),
     }
 
 

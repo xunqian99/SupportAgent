@@ -112,8 +112,9 @@ async def test_v1_checkpoint_still_uses_fixed_three_and_previous_protocol(sessio
     assert "evidence_requirements" not in provider.streams[0][1]["limits"]
 
 
+@pytest.mark.parametrize(("policy", "repetitions"), [("section_window_v1", 41), ("parent_child_v1", 20)])
 async def test_real_parent_window_respects_headings_and_preserves_citation_ids(
-    session_factory, users, tmp_path, support_sizing_counter,
+    session_factory, users, tmp_path, support_sizing_counter, policy, repetitions,
 ):
     from techresearch.support.checkpoints import SupportGraphPersistence
     from techresearch.support.events import SupportEventStore
@@ -122,8 +123,8 @@ async def test_real_parent_window_respects_headings_and_preserves_citation_ids(
 
     owner = users[0]
     agent, provider, events = make(session_factory, owner, plan("轮换周期"), "轮换周期为 9 天 [D2.1]\nEND")
-    document = "# Oak\n\n" + "source text " * 41 + "\n\n轮换周期为 9 天。\n\n# Pine\n\n轮换周期为 25 天。"
-    service = IngestionService(session_factory, tmp_path, counter=support_sizing_counter)
+    document = "# Oak\n\n" + "source text " * repetitions + "\n\n轮换周期为 9 天。\n\n# Pine\n\n轮换周期为 25 天。"
+    service = IngestionService(session_factory, tmp_path, counter=support_sizing_counter, context_policy=policy)
     job = service.create_job(owner, "self://manual/" + uuid4().hex, "Manual", document.encode(),
                              "text/markdown", idempotency_key=uuid4().hex)
     service.run(job.id)

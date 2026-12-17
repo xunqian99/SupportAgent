@@ -14,7 +14,13 @@ from pathlib import Path
 from sqlalchemy import select
 
 from ..storage import SupportArtifact, SupportChunk, SupportSource, SupportSourceVersion
-from .chunking import is_native_unpaged_text
+from .chunking import (
+    CONTEXT_POLICIES,
+    PARENT_LIMITS,
+    PARENT_POLICY,
+    is_native_unpaged_text,
+    structural_regions,
+)
 from .evaluation import validate_support_cases
 from .parsers import ParsedDocument
 
@@ -48,10 +54,12 @@ def _version_ids(value):
     return sorted(value)
 
 
-def _section_profile_matches(document):
+def _section_profile_matches(document, policy):
     profile = document.parser_profile.get("chunking")
     return (
-        isinstance(profile, dict) and profile.get("context_policy") == "section_window_v1"
+        isinstance(profile, dict) and policy in ("section_window_v1", PARENT_POLICY)
+        and profile.get("context_policy") == policy
+        and (policy != PARENT_POLICY or all(profile.get(k) == v for k, v in PARENT_LIMITS.items()))
         and profile.get("quote_character_limit") == 2000
         and profile.get("quote_character_limit_scope") == "provable_native_pageless_text"
     )
@@ -67,7 +75,7 @@ def _single_block_metadata_matches(document, chunk, block):
     policy = metadata.get("context_policy")
     profile = document.parser_profile.get("chunking")
     if (
-        not isinstance(policy, str) or policy not in {"block_v1", "section_window_v1"} or not isinstance(profile, dict)
+        not isinstance(policy, str) or policy not in CONTEXT_POLICIES or not isinstance(profile, dict)
         or profile.get("context_policy") != policy
         or metadata.get("source_block_ids") != [block.block_id]
         or metadata.get("heading_path") != list(block.heading_path)
@@ -76,19 +84,18 @@ def _single_block_metadata_matches(document, chunk, block):
     ):
         return False
     return policy == "block_v1" or (
-        _section_profile_matches(document)
+        _section_profile_matches(document, policy)
         and (not is_native_unpaged_text(document, block) or len(chunk.text) <= 2000)
     )
 
 
 def _section_passage_matches(document, chunk):
     metadata = chunk.metadata_
-    if not _section_profile_matches(document) or not isinstance(metadata, dict):
+    if not isinstance(metadata, dict) or not _section_profile_matches(document, metadata.get("context_policy")):
         return False
     ids = metadata.get("source_block_ids")
     if (
-        metadata.get("context_policy") != "section_window_v1"
-        or not isinstance(ids, list) or len(ids) < 2
+        not isinstance(ids, list) or len(ids) < 2
         or any(not isinstance(item, str) or not item for item in ids)
         or len(set(ids)) != len(ids)
     ):
@@ -103,13 +110,20 @@ def _section_passage_matches(document, chunk):
     first, last = rows[0], rows[-1]
     heading = next((block for block in reversed(document.blocks[:first_index + 1])
                     if block.kind == "heading"), None)
-    if (
+    unheaded_definition = (
+        metadata["context_policy"] == PARENT_POLICY and not first.heading_path and first.parser_label
+        and first.parser_label.startswith("definition:")
+    )
+    if not unheaded_definition and (
         heading is None or not is_native_unpaged_text(document, heading)
         or not 0 <= heading.start < heading.end <= len(document.body)
         or document.body[heading.start:heading.end] != heading.text
         or (heading.block_id != first.block_id and heading.end > first.start)
         or not first.heading_path or heading.heading_path != first.heading_path
-        or chunk.start != first.start or chunk.end != last.end
+    ):
+        return False
+    if (
+        chunk.start != first.start or chunk.end != last.end
         or chunk.page is not None or len(chunk.text) > 2000
         or metadata.get("heading_path") != list(first.heading_path)
         or metadata.get("method") != "native" or metadata.get("language") is not None
@@ -129,6 +143,37 @@ def _section_passage_matches(document, chunk):
             if previous.end > block.start or document.body[previous.end:block.start].strip():
                 return False
     return True
+
+
+def _parent_matches(document, chunk, regions):
+    meta = chunk.metadata_
+    if meta.get("context_policy") != PARENT_POLICY:
+        return "parent_span" not in meta
+    if regions is None:
+        regions = structural_regions(document)
+    ids = meta["source_block_ids"]
+    region = regions.get(ids[0])
+    if region is None:
+        return "parent_span" not in meta and len(ids) == 1
+    span = meta.get("parent_span")
+    return (
+        isinstance(span, list) and len(span) == 2 and all(type(i) is int for i in span)
+        and region[0] <= span[0] <= chunk.start < chunk.end <= span[1] <= region[1]
+        and all(regions.get(key) == region for key in ids)
+        and type(meta.get("token_count")) is int and 0 < meta["token_count"] <= PARENT_LIMITS["child_size"]
+    )
+
+
+def _check_parent_ranges(chunks):
+    # A declared parent must cover exactly its consecutive saved children.
+    groups = {}
+    for chunk in chunks:
+        if span := chunk.metadata_.get("parent_span"):
+            groups.setdefault(tuple(span), []).append(chunk)
+    for span, rows in groups.items():
+        if (span != (rows[0].start, rows[-1].end) or len(rows) > PARENT_LIMITS["max_children"]
+                or rows[-1].ordinal - rows[0].ordinal != len(rows) - 1):
+            raise ValueError("资料父段来源定位不匹配")
 
 
 class SupportReviewService:
@@ -228,7 +273,9 @@ class SupportReviewService:
         chunks = [item for item in all_chunks if item.version_id == version.id]
         if not chunks or [item.ordinal for item in chunks] != list(range(len(chunks))):
             raise ValueError("资料片段缺失或顺序不完整")
-        saved_chunks = [self._chunk(document, chunk) for chunk in chunks]
+        regions = structural_regions(document)
+        saved_chunks = [self._chunk(document, chunk, regions) for chunk in chunks]
+        _check_parent_ranges(chunks)
         profile = _json_copy(version.embedding_profile)
         retrieval_ready = (
             version.index_status == "ready" and isinstance(profile, dict)
@@ -248,7 +295,7 @@ class SupportReviewService:
         }
 
     @staticmethod
-    def _chunk(document, chunk):
+    def _chunk(document, chunk, regions=None):
         start, end = chunk.start, chunk.end
         if (
             type(start) is not int or type(end) is not int or not 0 <= start < end <= len(document.body)
@@ -266,7 +313,7 @@ class SupportReviewService:
                 and _single_block_metadata_matches(document, chunk, block)
                 for block in blocks
             )
-        if not valid:
+        if not valid or not _parent_matches(document, chunk, regions):
             raise ValueError("资料片段页码或来源定位不匹配")
         return {
             "id": chunk.id, "ordinal": chunk.ordinal, "kind": chunk.kind,

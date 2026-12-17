@@ -82,6 +82,7 @@ flowchart TD
 | --- | --- | --- |
 | `SUPPORT_QUALITY_MODE` | `false` | 仅聊天 Worker 使用 Qwen4-Max、原生结构化决策、正文思考、查询规划、混合重排和引用校验。需要相应的模型权限，可能增加费用 |
 | `SUPPORT_RAG_PIPELINE` | `semantic` | 纯文档问答使用第三版引用校验和追问。`semantic_v2` 保留第二版回答流程，`semantic_v1` 保留第一版固定三条证据的流程，`legacy` 使用旧的检索规划和回答协议 |
+| `SUPPORT_CHUNK_POLICY` | `section_window_v1` | 仅影响新解析的资料。`parent_child_v1` 按定义划分父段并检索子块，`block_v1` 保留单块模式 |
 | `SUPPORT_QUERY_PLANNING` | `true` | 与 `SUPPORT_GROUNDED_ANSWERS` 同时开启时启用语义规划。关闭后使用原有动作协议 |
 | `SUPPORT_FAQ_ENTRIES` | `[]` | 按用户登记已审核的提问和原文片段。空列表关闭 FAQ |
 | `SUPPORT_FAQ_CACHE_TTL_SECONDS` | `0` | 已审核答案缓存有效期，0 关闭，最长 86400 秒。关闭缓存也可从数据库读取已登记答案 |
@@ -118,7 +119,15 @@ flowchart TD
 | 2 | 5 | 7 |
 | 3 或 4 | 6 | 8 |
 
-检索复用 `section_window_v1` 索引。在同一用户、同一当前版本内，最多补充两个具有相同标题路径的相邻原生文本片段。没有明确章节边界、带页码或来自表格的片段不参与补充。直接命中排在前面，每个片段独立编号和核验。预算紧张时优先舍弃末尾片段。没有有效证据时直接说明缺口。
+默认的 `section_window_v1` 在同一用户、同一当前版本内，最多补充两个具有相同标题路径的相邻原生文本片段。选用 `parent_child_v1` 时，原生无页码文本的子块含标题前缀最多 256 tokens。父段最多包含三个子块、768 tokens 正文，通过版本内原文区间定位，只补同父段的邻文。HTML 定义列表按定义边界分组，嵌套的普通参数列表随定义保留。表格、PDF 和带定位的片段沿用原策略，不参与父段扩展。直接命中排在前面，每个片段独立编号和核验。
+
+全文检索继续使用 jieba，另将下划线名称、限定名、驼峰名称和长选项编码为 PostgreSQL 能完整保存的词项。严格查询无结果时，最多为完整命中优先保留 10 个位置，剩余位置按全文相关度填充。两路融合和重排次数保持不变。旧库可按版本单独刷新词项，不需要模型密钥，不会重新向量化。
+
+```powershell
+uv run --frozen python -m techresearch.cli support-refresh-terms --username "资料所有者" --version-id "资料版本ID"
+```
+
+可以重复传入 `--version-id`。命令会更新所选版本的全文索引并改变索引指纹。若需保留旧实验条件，请在独立副本上运行。相同资料的重复上传会沿用原版本，不会切换分块。要试验父子分块，请在隔离库中配置策略并重新导入原始文件。若启用向量检索，新分块需要重新向量化并可能产生费用。[查看离线对照与适用范围](docs/RAG_QUALITY.md#结构化分块与完整标识符检索)。
 
 可通过 `retrieval.completed` 的 `ranked_count`、`context_count` 查看直接命中和章节补充的数量，再用 `context.built` 中的 `catalog_selection.actual_document_ids` 确认实际送入回答模型的证据。默认不启用自主反思或多轮检索。验证方法和适用范围见[离线回放记录](docs/RAG_QUALITY.md#单轮语义检索离线回放)。
 

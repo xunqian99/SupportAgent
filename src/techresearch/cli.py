@@ -451,6 +451,18 @@ def support_review(args):
                       "cases": len(packet["cases"]), "snapshot": snapshot["fingerprint"]}, ensure_ascii=False))
 
 
+def support_refresh_terms(args):
+    from .support.retrieval import SupportRetrievalService
+
+    sessions = make_sessions(settings())
+    try:
+        user_id = owner(sessions, args.username)
+        changed = SupportRetrievalService(sessions).refresh_terms(user_id, args.version_id)
+        print(json.dumps({"updated_chunks": changed, "versions": len(args.version_id)}))
+    finally:
+        sessions.kw["bind"].dispose()
+
+
 async def support_index_corpus(args):
     from .support.indexing import (
         IndexBuildError,
@@ -893,6 +905,9 @@ def main():
     manual_import.add_argument("--username", required=True)
     for field in ("manifest", "manual-root", "code-root", "data-root", "output"):
         manual_import.add_argument("--" + field, type=Path, required=True)
+    terms = commands.add_parser("support-refresh-terms", help="只更新指定 Support 版本的全文词项，保留向量")
+    terms.add_argument("--username", required=True)
+    terms.add_argument("--version-id", action="append", required=True)
     index_corpus = commands.add_parser("support-index-corpus", help="索引明确的Support版本并导出当前索引快照")
     index_corpus.add_argument("--username", required=True)
     index_corpus.add_argument("--data-root", type=Path, required=True)
@@ -978,6 +993,8 @@ def main():
                 await support_import_corpus(args)
             case "support-import-manuals":
                 support_import_manuals(args)
+            case "support-refresh-terms":
+                support_refresh_terms(args)
             case "support-index-corpus":
                 await support_index_corpus(args)
             case "support-bind-candidates":

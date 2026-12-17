@@ -3,21 +3,19 @@
 import hashlib
 import json
 import math
-import re
 import struct
 from collections.abc import Sequence
 from numbers import Real
 
-import jieba
 from sqlalchemy import String, Text, column, func, select, tuple_, update, values
 from sqlalchemy.orm import load_only, undefer
 
 from ..storage import SupportChunk, SupportSource, SupportSourceVersion
+from .chunking import PARENT_POLICY
 from .faq import ApprovedAnswers
+from .lexical import identifier_terms, legacy_terms, tokenize
 from .query_cache import QueryVectorCache
 from .run_metrics import record_cache
-
-jieba.setLogLevel("ERROR")
 
 
 class EmbeddingError(ValueError):
@@ -26,11 +24,6 @@ class EmbeddingError(ValueError):
 
 class RetrievalError(ValueError):
     """A retrieval request or result is invalid."""
-
-
-def tokenize(value: str) -> str:
-    """Keep Chinese words while preserving identifiers and error codes."""
-    return " ".join(word for word in jieba.cut_for_search(value.lower()) if re.search(r"\w", word))
 
 
 def validate_embedding_profile(profile: dict) -> dict:
@@ -107,6 +100,40 @@ def reciprocal_rank_fusion(rankings: Sequence[Sequence[str]], k: int = 60) -> li
         for rank, key in enumerate(dict.fromkeys(ranking), 1):
             scores[key] = scores.get(key, 0.0) + 1.0 / (k + rank)
     return sorted(scores.items(), key=lambda item: (-item[1], item[0]))
+
+
+KEYWORD_LIMIT = 20
+
+
+def keyword_rows(session, base, tokenized, names, *, limit=KEYWORD_LIMIT):
+    """Run strict search, falling back to any token within the same visibility scope."""
+    def search(expression, *, fallback=False):
+        tsquery = func.websearch_to_tsquery("simple", expression)
+        relevance = func.ts_rank_cd(SupportChunk.terms, tsquery).desc()
+        order = []
+        if names and fallback:
+            # Reserve up to half the pool. A ubiquitous name must not crowd out
+            # every other term when the question asks about multiple concepts.
+            exact = func.websearch_to_tsquery("simple", " OR ".join(names))
+            leaders = (
+                base.with_only_columns(SupportChunk.id)
+                .where(SupportChunk.terms.op("@@")(exact))
+                .order_by(func.ts_rank_cd(SupportChunk.terms, exact).desc(), relevance, SupportChunk.id)
+                .limit(KEYWORD_LIMIT // 2).correlate(None)
+            )
+            order.append(SupportChunk.id.in_(leaders).desc())
+        return session.execute(
+            base.where(SupportChunk.terms.op("@@")(tsquery))
+            .order_by(*order, relevance, SupportChunk.id)
+            .limit(limit)
+        ).all()
+
+    rows = search(tokenized)
+    terms = list(dict.fromkeys(tokenized.split()))
+    if not rows and len(terms) > 1:
+        quoted = ['"' + term.replace("\\", "\\\\").replace('"', '\\"') + '"' for term in terms]
+        rows = search(" OR ".join(quoted), fallback=True)
+    return rows
 
 
 class SupportRetrievalService:
@@ -203,7 +230,45 @@ class SupportRetrievalService:
         ):
             raise RetrievalError("资料片段缺少有效向量化文本")
 
-    def _complete_index(self, session, version, chunks, profile):
+    def refresh_terms(self, owner_id: str, version_ids: list[str]) -> int:
+        """Rebuild only lexical terms for explicitly owned, published versions."""
+        from .review import _version_ids
+
+        ids = _version_ids(version_ids)
+        changed = 0
+        with self.sessions.begin() as session:
+            visible = session.scalars(
+                select(SupportSourceVersion.id)
+                .join(SupportSource, SupportSource.id == SupportSourceVersion.source_id)
+                .where(
+                    SupportSource.owner_id == owner_id, SupportSource.deleted_at.is_(None),
+                    SupportSourceVersion.id.in_(ids), SupportSourceVersion.status == "ready",
+                    SupportSourceVersion.index_status.in_(["keyword_ready", "ready"]),
+                )
+                .order_by(SupportSource.id, SupportSourceVersion.id).with_for_update()
+            ).all()
+            if sorted(visible) != ids:
+                raise RetrievalError("所选资料版本不存在或不可访问")
+            for version_id in ids:
+                rows = session.execute(
+                    select(SupportChunk.id, SupportChunk.text)
+                    .where(SupportChunk.version_id == version_id)
+                    .order_by(SupportChunk.ordinal).with_for_update()
+                )
+                for batch in rows.partitions(500):
+                    expected = values(
+                        column("chunk_id", String), column("tokenized", Text), name="expected_lexical",
+                    ).data([(key, tokenize(text)) for key, text in batch])
+                    vector = func.to_tsvector("simple", expected.c.tokenized)
+                    changed += session.execute(
+                        update(SupportChunk.__table__).where(
+                            SupportChunk.version_id == version_id, SupportChunk.id == expected.c.chunk_id,
+                            SupportChunk.terms.is_distinct_from(vector),
+                        ).values(terms=vector)
+                    ).rowcount
+        return changed
+
+    def _complete_index(self, session, version, chunks, profile, *, tokenizer=tokenize):
         if (
             version.index_status != "ready"
             or version.embedding_profile != profile
@@ -219,7 +284,7 @@ class SupportRetrievalService:
         # round trip per chunk. A non-NULL stale lexical index is not complete.
         expected = values(
             column("chunk_id", String), column("tokenized", Text), name="expected_lexical",
-        ).data([(chunk.id, tokenize(chunk.text)) for chunk in chunks])
+        ).data([(chunk.id, tokenizer(chunk.text)) for chunk in chunks])
         incorrect = session.scalar(
             select(func.count())
             .select_from(SupportChunk.__table__.join(expected, SupportChunk.id == expected.c.chunk_id))
@@ -263,9 +328,12 @@ class SupportRetrievalService:
                 raise RetrievalError("索引输入发生变化")
             if self._complete_index(session, version, chunks, profile):
                 return self._index_result(version_id, chunks, profile, reused=True)
+            # Only a complete, recognized legacy index qualifies. Missing or
+            # arbitrary stale terms still go through normal index repair.
+            lexical_only = self._complete_index(session, version, chunks, profile, tokenizer=legacy_terms)
             texts = [chunk.embedding_text for chunk in chunks]
             source_id = version.source_id
-        vectors = self._validate_vectors(
+        vectors = None if lexical_only else self._validate_vectors(
             await provider.embed(texts), len(chunks), profile["dimensions"]
         )
         self._validate_provider_profile(provider, profile)
@@ -295,6 +363,12 @@ class SupportRetrievalService:
             if input_signature(version, current_chunks) != signature:
                 raise RetrievalError("索引输入发生变化")
             if self._complete_index(session, version, current_chunks, profile):
+                return self._index_result(version_id, current_chunks, profile, reused=True)
+            if vectors is None:
+                if not self._complete_index(session, version, current_chunks, profile, tokenizer=legacy_terms):
+                    raise RetrievalError("旧索引在更新词项前发生变化")
+                for chunk in current_chunks:
+                    chunk.terms = func.to_tsvector("simple", tokenize(chunk.text))
                 return self._index_result(version_id, current_chunks, profile, reused=True)
             for chunk, vector in zip(current_chunks, vectors, strict=True):
                 result = session.execute(
@@ -479,20 +553,26 @@ class SupportRetrievalService:
         seeds = session.execute(base.with_only_columns(
             SupportChunk.version_id, SupportChunk.id, SupportChunk.ordinal, SupportChunk.metadata_,
         ).where(SupportChunk.id.in_([h["chunk_id"] for h in candidates]))).all()
-        positions = {(v, key): n for v, key, n, meta in seeds if section_path(meta)}
+        positions = {(v, key): (n, 2 if meta.get("context_policy") == PARENT_POLICY else 1)
+                     for v, key, n, meta in seeds if section_path(meta)}
         if not positions:
             return {}
-        targets = {(v, n + offset) for (v, _), n in positions.items() for offset in (-1, 0, 1) if n + offset >= 0}
+        targets = {(v, n + offset) for (v, _), (n, radius) in positions.items()
+                   for offset in range(-radius, radius + 1) if n + offset >= 0}
         rows = session.execute(base.options(undefer(SupportChunk.ordinal), undefer(SupportChunk.kind),
                                             undefer(SupportChunk.metadata_))
                                .where(tuple_(SupportChunk.version_id, SupportChunk.ordinal).in_(targets)))
         by_position = {(version.id, chunk.ordinal): (chunk, version, source) for chunk, version, source in rows}
         context = {}
-        for (v, key), n in positions.items():
-            for delta in (1, -1):
-                adjacent = by_position.get((v, n + delta))
-                if adjacent and same_section(by_position[v, n][0], adjacent[0]):
+        for (v, key), (n, radius) in positions.items():
+            for direction in (1, -1):
+                previous = by_position[v, n][0]
+                for distance in range(1, radius + 1):
+                    adjacent = by_position.get((v, n + direction * distance))
+                    if not adjacent or not same_section(previous, adjacent[0]):
+                        break
                     context.setdefault(key, []).append(self._hit(adjacent))
+                    previous = adjacent[0]
         return context
 
     async def search_plan(self, owner_id, query, provider, *, scheme, limit, plan):
@@ -520,7 +600,7 @@ class SupportRetrievalService:
                 rows = session.execute(base.where(SupportChunk.id.in_(ids), SupportChunk.embedding.is_not(None)))
                 by_id = {row[0].id: self._hit(row) for row in rows}
                 batches.append([by_id[key] for key in ids if key in by_id])
-            candidates, leaders = merge_candidates(batches)
+            candidates, leaders = merge_candidates(batches, preferred_names=identifier_terms(query))
             if ranked is not None:
                 context = self._section_context(session, owner_id, profile, candidates)
         if scheme == "hybrid_rerank" and candidates:
@@ -575,22 +655,7 @@ class SupportRetrievalService:
             profile=None if scheme == "keyword" else profile,
         )
         if scheme in {"keyword", "hybrid", "hybrid_rerank"}:
-            def keyword_rows(expression):
-                tsquery = func.websearch_to_tsquery("simple", expression)
-                return session.execute(
-                    base.where(SupportChunk.terms.op("@@")(tsquery))
-                    .order_by(func.ts_rank_cd(SupportChunk.terms, tsquery).desc(), SupportChunk.id)
-                    .limit(20)
-                ).all()
-
-            tokenized = tokenize(query)
-            rows = keyword_rows(tokenized)
-            # strict_then_any_token_v1: preserve every nonempty strict result.
-            # The fallback reuses exactly the same scope and parameterized SQL.
-            terms = list(dict.fromkeys(tokenized.split()))
-            if not rows and len(terms) > 1:
-                quoted = ['"' + term.replace("\\", "\\\\").replace('"', '\\"') + '"' for term in terms]
-                rows = keyword_rows(" OR ".join(quoted))
+            rows = keyword_rows(session, base, tokenize(query), identifier_terms(query))
             all_hits.update((row[0].id, self._hit(row)) for row in rows)
             rankings.append([row[0].id for row in rows])
         if scheme in {"vector", "hybrid", "hybrid_rerank"}:
@@ -624,11 +689,17 @@ class SupportRetrievalService:
 
 
 def section_path(metadata):
-    if (not isinstance(metadata, dict) or metadata.get("method") != "native"
-            or metadata.get("context_policy") != "section_window_v1"):
+    if not isinstance(metadata, dict) or metadata.get("method") != "native":
         return None
     path = metadata.get("heading_path")
-    if isinstance(path, list) and path and all(isinstance(part, str) and part.strip() for part in path):
+    if not isinstance(path, list) or not all(isinstance(part, str) and part.strip() for part in path):
+        return None
+    if metadata.get("context_policy") == PARENT_POLICY:
+        span = metadata.get("parent_span")
+        if (isinstance(span, list) and len(span) == 2 and all(type(i) is int for i in span)
+                and 0 <= span[0] < span[1]):
+            return (span, path)
+    if metadata.get("context_policy") == "section_window_v1" and path:
         return path
     return None
 
@@ -636,13 +707,16 @@ def section_path(metadata):
 def same_section(one, other):
     left, right = sorted((one, other), key=lambda chunk: chunk.ordinal)
     path = section_path(left.metadata_)
+    if (right.ordinal != left.ordinal + 1 or not path or path != section_path(right.metadata_)
+            or left.provenance or right.provenance or left.page is not None or right.page is not None
+            or right.kind == "heading"):
+        return False
+    if left.metadata_["context_policy"] == PARENT_POLICY:
+        start, end = left.metadata_["parent_span"]
+        return start <= left.start < right.start and right.start < right.end <= end and left.end <= end
     # A new occurrence of a repeated heading has the same path. A heading
     # merged with its first paragraph is stored as a passage.
-    return bool(
-        right.ordinal == left.ordinal + 1 and path and path == section_path(right.metadata_)
-        and not left.provenance and not right.provenance and left.page is None and right.page is None
-        and right.kind != "heading" and right.text.split("\n", 1)[0].strip() != path[-1]
-    )
+    return right.text.split("\n", 1)[0].strip() != path[-1]
 
 
 def ranked_evidence(candidates, limit, context):
@@ -663,7 +737,7 @@ def ranked_evidence(candidates, limit, context):
     return direct + extra
 
 
-def merge_candidates(batches):
+def merge_candidates(batches, *, preferred_names=()):
     """Keep the strongest results of every branch even when other lists overlap heavily."""
     by_id = {hit["chunk_id"]: hit for batch in batches for hit in batch}
     rankings = [[hit["chunk_id"] for hit in batch] for batch in batches]
@@ -677,6 +751,16 @@ def merge_candidates(batches):
             unique[key] = dict(hit, retrieval_score=score)
     leaders = [list(dict.fromkeys(representatives[key] for key in row[:3])) for row in rankings]
     reserved = {key for group in leaders for key in group}
+    # Reserve the best original-query match for each requested symbol without
+    # counting it twice in RRF or overriding the final reranker.
+    missing = set(preferred_names)
+    for hit in batches[0] if batches else ():
+        if not missing or len(reserved) >= 30:
+            break
+        matched = missing.intersection(identifier_terms(hit["text"]))
+        if matched:
+            reserved.add(representatives[hit["chunk_id"]])
+            missing.difference_update(matched)
     for key in unique:
         if len(reserved) >= 30:
             break

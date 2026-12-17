@@ -16,7 +16,7 @@ from ..storage import (
     SupportSourceVersion,
     now,
 )
-from .chunking import ChunkingError, split_document
+from .chunking import CONTEXT_POLICIES, PARENT_LIMITS, PARENT_POLICY, ChunkingError, split_document
 from .parsers import ParseError, parse_text
 from .pdf import parse_pdf
 from .retrieval import tokenize
@@ -29,11 +29,15 @@ class IngestionError(ValueError):
 
 
 class IngestionService:
-    def __init__(self, sessions, data_root: Path, *, counter=None, context_policy="section_window_v1"):
+    def __init__(self, sessions, data_root: Path, *, counter=None, context_policy=None):
         self.sessions = sessions
         self.data_root = Path(data_root).resolve()
         self.counter = counter
-        if context_policy not in {"block_v1", "section_window_v1"}:
+        if context_policy is None:
+            from ..config import settings
+
+            context_policy = settings().support_chunk_policy
+        if context_policy not in CONTEXT_POLICIES:
             raise ValueError("invalid_context_policy")
         self.context_policy = context_policy
 
@@ -253,8 +257,9 @@ class IngestionService:
         document = document.model_copy(update={"parser_profile": {
             **document.parser_profile, "chunking": {
                 "context_policy": self.context_policy, "size": 512, "overlap": 64,
-                "quote_character_limit": 2000 if self.context_policy == "section_window_v1" else None,
-                "quote_character_limit_scope": "provable_native_pageless_text" if self.context_policy == "section_window_v1" else None,
+                "quote_character_limit": 2000 if self.context_policy != "block_v1" else None,
+                "quote_character_limit_scope": "provable_native_pageless_text" if self.context_policy != "block_v1" else None,
+                **(PARENT_LIMITS if self.context_policy == PARENT_POLICY else {}),
             },
         }})
         chunks = split_document(document, counter=self.counter, context_policy=self.context_policy)
@@ -269,6 +274,7 @@ class IngestionService:
                     "language": chunk.language, "method": chunk.method,
                     "table_header_method": chunk.table_header_method,
                     "context_policy": chunk.context_policy, "source_block_ids": list(chunk.source_block_ids),
+                    **({"parent_span": list(chunk.parent_span)} if chunk.parent_span else {}),
                 },
                 provenance=[item.model_dump(mode="json") for item in chunk.provenance],
                 terms=func.to_tsvector("simple", tokenize(chunk.text)),
