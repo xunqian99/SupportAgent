@@ -1,0 +1,246 @@
+"""Bounded document-only claims and their immutable, prompt-local evidence."""
+
+import re
+from dataclasses import dataclass
+from fractions import Fraction
+
+from .citation_format import checked_quotes
+from .default_facts import DefaultRecord, check_default, parse_record
+from .grounded_answer import MAX_LINE, _displayable, _line_selection, _markers
+from .rag_answer import _technical_text, passage_quotes
+from .rag_policy import _CREDENTIAL
+from .rag_publication import _MILLISECONDS, Passage, _literal_form
+from .semantic_evidence import Verdict
+
+_PREFIX = re.compile(r"^\[(Q[1-8](?:\s*[,，]\s*Q[1-8])*)\]\s*")
+_LABEL = re.compile(r"D[1-9]\d?\.[1-9]\d{0,2}")
+# A signature can span several numbered paragraphs. Only a complete header
+# (with closing parenthesis) can identify the subject of a scalar.
+_DEFINITION = re.compile(
+    r"(?:^|\n\s*\n)[ \t]*(?:#{1,6} +)?(?P<name>[A-Za-z_][\w.-]*)"
+    r"(?:\s*\([^()]{0,500}\)\s*(?:\[source\]\s*)?[#¶]|\s+[¶#]|(?=\s*\([^()\n]{1,80}\)\s*[–—:]))",
+    re.ASCII,
+)
+_OPEN = re.compile(r"(?:^|\n\s*\n)([A-Za-z_][\w.]*)\s*\([^()]{0,500}\Z", re.ASCII)
+_BOUNDARY = re.compile(r"(?<=[。！？])|(?<=[.!?])(?=\s|$)|\r?\n\s*\r?\n")
+_NUMBER = re.compile(r"-?\d+(?:\.\d+)*")
+# Normalize prose numbers for comparison only. Never change source text or coordinates.
+_ZERO = re.compile(r"\bzero\b|(?<![零一二三四五六七八九十])零(?![零一二三四五六七八九十])", re.I | re.ASCII)
+_BOOL = re.compile(r"\b(?:true|false)\b", re.ASCII | re.I)
+
+
+@dataclass(frozen=True)
+class Claim:
+    line: int
+    text: str
+    labels: tuple[str, ...]
+    topics: tuple[str, ...]
+    record: DefaultRecord | None
+    raw: str
+
+    @property
+    def id(self):
+        return f"C{self.line}"
+
+
+class ClaimParser:
+    """Read v5 facts with optional requirement hints. Hints are never citations."""
+
+    def __init__(self, requirements):
+        self.requirements = requirements
+
+    def parse(self, number, line):
+        if len(line) > MAX_LINE:
+            return None
+        topics = ()
+        if prefix := _PREFIX.match(line):
+            topics = tuple(dict.fromkeys(re.split(r"\s*[,，]\s*", prefix[1])))
+            if any(q not in self.requirements for q in topics):
+                return None
+            line = line[prefix.end():]
+        record = parse_record(line) if line.startswith("{") else None
+        if line.startswith("{") and not record:
+            return None
+        parts = _line_selection(record.line() if record else line)
+        items = parts if isinstance(parts, tuple) else (parts,)
+        if not all(item and len(item) == 3 and type(item[1]) is int for item in items):
+            return None
+        labels = tuple(f"{key}.{n}" for key, n, _ in items)
+        if not all(_LABEL.fullmatch(k) for k in labels) or len(set(labels)) != len(labels):
+            return None
+        text = items[0][2].strip().rstrip("。")
+        if not _displayable(text) or _CREDENTIAL.search(text) or _PREFIX.match(text):
+            return None
+        return Claim(number, text, labels, topics, record, line)
+
+
+@dataclass(frozen=True)
+class BoundClaim:
+    claim: Claim
+    primary: tuple[Passage, ...]
+    context: tuple[Passage, ...]
+    subject: str | None
+
+    @property
+    def receipts(self):
+        return [(p.key, p.span) for p in (*self.context, *self.primary)]
+
+
+def _slice(p, start, end):
+    offset = p.span["start"]
+    return Passage(p.key, p.version, dict(quote=p.text[start:end], start=offset + start, end=offset + end), None, "")
+
+
+def _sentences(p, first):
+    """Only intact sentences within a direct passage may be selected verbatim."""
+    start = 0
+    for boundary in _BOUNDARY.finditer(p.text):
+        part = p.text[start:boundary.start()]
+        text = part.strip()
+        if (text and text.endswith((".", "!", "?", "。", "！", "？")) and (start or first)
+                and not re.search(r"(?:\b[A-Za-z]|\be\.g|\bi\.e|\betc)\.$", text, re.I)
+                and _displayable(" ".join(text.split())) and not _CREDENTIAL.search(text)):
+            a = start + len(part) - len(part.lstrip())
+            yield _slice(p, a, a + len(text))
+        start = boundary.end()
+
+
+class EvidenceBinder:
+    """Index only intervals verified against the exact numbered generation input."""
+
+    def __init__(self, entries, delivered, boundaries, private):
+        self.entries = entries
+        self.private = private
+        self.parts = {}
+        self.names = {}
+        self.previous = {}
+        self.boundaries = set(boundaries)
+        for key, entry in entries.items():
+            c = entry.get("citation", {})
+            if entry.get("kind") != "document" or not c.get("source_version_id"):
+                continue
+            sent = delivered.get(key, {})
+            for n in range(1, len(sent.get("citation", {}).get("passages", {})) + 1):
+                bound = passage_quotes(entry, sent, n)
+                if not bound:
+                    continue
+                p = Passage(key, c["source_version_id"], *bound)
+                if _CREDENTIAL.search(p.text) or private(p.text):
+                    continue
+                label = f"{key}.{n}"
+                self.parts[label] = p
+                self.names[(p.key, p.span["start"])] = label
+        ends = {(p.version, self._artifact(p), p.span["end"]): p for p in self.parts.values()}
+        for label, p in self.parts.items():
+            pos = p.span["start"]
+            for gap in (0, 2, 4):
+                anchor = (p.version, self._artifact(p), pos - gap)
+                if gap and (*anchor, pos) not in self.boundaries:
+                    continue
+                prev = ends.get(anchor)
+                if prev and (prev.key == p.key or self._artifact(p)):
+                    self.previous[label] = prev
+                    break
+
+    def _artifact(self, p):
+        return self.entries[p.key]["citation"].get("artifact_id")
+
+    def bind(self, claim):
+        if self.private(claim.text) or not all(label in self.parts for label in claim.labels):
+            return None
+        primary = tuple(self.parts[k] for k in claim.labels)
+        if len({p.version for p in primary}) != 1:
+            return None
+        # Include up to two contiguous predecessors for identity, never for a new scalar.
+        chain = [primary[0]]
+        for _ in range(2):
+            prev = self.previous.get(self.names[chain[0].key, chain[0].span["start"]])
+            if not prev:
+                break
+            chain.insert(0, prev)
+        body = ""
+        positions = []
+        for p in chain:
+            if positions and positions[-1][1].key != p.key:
+                body += "\n\n"
+            positions.append((len(body), p))
+            body += p.text
+        headers = list(_DEFINITION.finditer(body))
+        context, name = [], None
+        match = _OPEN.search(body) or (headers[-1] if headers else None)
+        if match:
+            name = match[1] if match.re is _DEFINITION else None
+            for start, p in positions[:-1]:
+                if start + len(p.text) > match.start(1) and p not in primary:
+                    context.append(_slice(p, max(0, match.start(1) - start), len(p.text)))
+        return BoundClaim(claim, primary, tuple(context), name)
+
+    def sentences(self, claim):
+        for p in claim.primary:
+            previous = self.previous.get(self.names[p.key, p.span["start"]])
+            first = (previous.text.rstrip().endswith((".", "!", "?", "。", "！", "？", "¶", "#"))
+                     or previous.text.endswith("\n\n")) if previous else p.span["start"] == 0
+            for part in _sentences(p, first):
+                if not self.private(part.text):
+                    yield part
+
+    def verified(self, receipts):
+        return bool(receipts) and all(
+            key in self.entries and checked_quotes(self.entries[key]["citation"], [span]) == [span]
+            for key, span in receipts
+        )
+
+
+def _scalars(text):
+    values = set()
+    for item in _markers(_ZERO.sub("0", text)):
+        if isinstance(item, tuple):
+            values.add(("duration", Fraction(item[0]) * _MILLISECONDS[item[1]]))
+        elif _NUMBER.fullmatch(item):
+            values.add(("literal", item))
+    return values | {("boolean", flag.lower()) for flag in _BOOL.findall(text)}
+
+
+class StructuralValidator:
+    """Enforce typed facts and literals before any semantic decision."""
+
+    @staticmethod
+    def reject_reason(bound):
+        c, main = bound.claim, bound.primary[0]
+        checked = check_default(c.text, bound.primary, c.record.fact if c.record else None, bound.receipts)
+        if checked and checked[0] is not Verdict.SUPPORTED:
+            return checked[1]
+        source = _technical_text("\n".join(p.text for p in (*bound.context, *bound.primary)))
+        if not _literal_form(c.text, source):
+            return "literal_mismatch"
+        flags = {m for m in _markers(c.text) if isinstance(m, str) and m.startswith("-") and not _NUMBER.fullmatch(m)}
+        if not flags <= _markers(source):
+            return "option_mismatch"
+        if checked:
+            return None
+        values = _scalars(c.text)
+        if not values:
+            return None
+        # Do not borrow a number from an adjacent heading, secondary citation or another field.
+        subjects = {m for m in _markers(c.text) if isinstance(m, str) and ("_" in m or "." in m)
+                    and not _NUMBER.fullmatch(m)}
+        # A scalar cannot borrow the identifier of a separate definition within the same passage.
+        sections = list(_DEFINITION.finditer(main.text))
+        if bound.subject and not sections:
+            subjects.discard(bound.subject)
+        ranges = sorted({0, *(m.start("name") for m in sections), len(main.text)})
+        for a, b in zip(ranges, ranges[1:], strict=False):
+            fragment = main.text[a:b]
+            if not values <= _scalars(fragment):
+                continue
+            if not subjects:
+                return None
+            if not subjects <= _markers(_technical_text(fragment)):
+                continue
+            # A paragraph can describe two unrelated settings on separate lines.
+            for sentence in re.split(r"(?<=[.!?;。；])\s+|\n\s*\n", fragment):
+                if values <= _scalars(sentence) and subjects <= _markers(_technical_text(sentence)):
+                    return None
+            if any(m.start(1) == a and subjects == {m[1]} for m in sections):
+                return None
+        return "scalar_mismatch"

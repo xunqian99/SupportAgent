@@ -10,7 +10,13 @@ from .checkpoints import request_hash
 from .citation_format import reference_ids
 from .context_budget import ContextBudgetError, ContextBuilder
 from .grounded_answer import RAG_FORMAT, RAG_V2_FORMAT, RAG_V3_FORMAT, RAG_V4_FORMAT, RAG_V5_FORMAT
-from .rag_policy import _CREDENTIAL, checked_labels, ranked_limit
+from .rag_policy import (
+    _CREDENTIAL,
+    checked_labels,
+    ranked_limit,
+    review_labels,
+    review_requirements,
+)
 from .rag_policy import RetrievalPlan as PlanV1
 
 SYSTEM = """你负责路由，只返回符合 schema 的意图和检索计划，不作答。question 是本轮问题。
@@ -41,6 +47,7 @@ limits.evidence_requirements 是待核实的要点，按问题需要逐项覆盖
 
 
 PIPELINES = {
+    "semantic_review_full": RAG_V5_FORMAT,
     "semantic_review": RAG_V5_FORMAT,
     "semantic": RAG_V5_FORMAT, "semantic_v4": RAG_V4_FORMAT, "semantic_v3": RAG_V3_FORMAT,
     "semantic_v2": RAG_V2_FORMAT, "semantic_v1": RAG_FORMAT,
@@ -96,6 +103,40 @@ def safe_history(messages):
             else row for row in messages]
 
 
+FULL_PLANNING = FOCUSED_PLANNING + """
+按用户提问顺序拆分最少的核对要点。保留原始技术名称与条件，勿猜测实现或列出可能的答案。
+缺现场资料时每个字段独立列出，列全能判断结果所需的最少关联字段，每组最多八项。"""
+FULL_DOCUMENT = DOCUMENT_PROMPTS[RAG_V5_FORMAT] + """
+要点按 limits.requirement_ids 对应 evidence_requirements。以用户本轮问题为准，补足遗漏，忽略额外推测。
+每行开头标出所答要点，如 [Q1] 或 [Q1,Q2]，随后写一句独立完整的事实和段号或一条默认值 JSON。
+先用至多八条短句答完用户所问。每句保留原文必要的适用条件，禁止在正确陈述后附加未经原文说明的排除项。
+原文仅说明一种情形时，不得推断仅该情形成立。没有直接依据的要点标 [LIMIT]。最后单独写 END。"""
+
+
+class FullRetrievalPlan(RetrievalPlan):
+    @field_validator("evidence_requirements", "missing_evidence", mode="before")
+    @classmethod
+    def labels_or_empty(cls, value):
+        return [x for x in value if isinstance(x, str)] if isinstance(value, list) else []
+
+    def checked(self, question, *, focused=True):
+        if self.intent in {"missing", "clarify"}:
+            plan = {"intent": self.intent, "strategy": "direct", "queries": [], "evidence_requirements": [],
+                    "missing_evidence": review_labels(self.missing_evidence, public=True, maximum=3)}
+            if self.intent == "missing":
+                plan["missing_fields"] = review_labels(self.evidence_requirements, public=True, maximum=16)
+            return plan
+        if self.intent != "document":
+            return super().checked(question, focused=focused)
+        # Invalid query expansion must not erase independent, safe answer requirements.
+        plan = PlanV1.checked(self, question) or {
+            "intent": "document", "strategy": "direct", "queries": [], "fallback": True,
+        }
+        topics = review_labels(self.evidence_requirements, public=False, maximum=8)
+        return {**plan, "evidence_requirements": topics, "missing_evidence": [],
+                "requirement_ids": list(review_requirements(topics))}
+
+
 async def general_reply(source):
     """Check the short social reply before any partial reference can reach SSE."""
     reply = ""
@@ -147,7 +188,8 @@ def action_for(intent, question, *, missing=(), fields=None, limit=3):
         return AgentAction(kind="finish", answer="日常交流")
     if intent == "missing" and fields is not None:
         records = "、".join(missing) or "相关记录"
-        needed = "、".join(label for label in fields if label not in records)
+        labels = [label for label in fields if label not in records]
+        needed = "。另请补充".join("、".join(labels[i:i + 8]) for i in range(0, len(labels), 8))
         details = f"，需包含{needed}" if needed else ""
         return AgentAction(kind="clarify", question=f"当前会话无法读取现场数据。请补充{records}{details}。请先隐去敏感信息。")
     if intent in {"missing", "clarify"} and missing:
@@ -199,6 +241,8 @@ async def decide(engine, state, dispatch, journal, emit):
               RAG_V3_FORMAT: FOCUSED_PLANNING, RAG_V4_FORMAT: FOCUSED_PLANNING,
               RAG_V5_FORMAT: FOCUSED_PLANNING}[version]
     schema = PlanV1 if version == RAG_FORMAT else RetrievalPlan
+    if state.get("publication_review") == "v3":
+        system, schema = FULL_PLANNING, FullRetrievalPlan
     built = build_request(engine, state, system, schema)
     request = {"request_sha256": built.metadata["request_sha256"]}
     event = ("context.built", {**built.metadata, "procedural_coverage_configured": False})
@@ -216,7 +260,7 @@ async def decide(engine, state, dispatch, journal, emit):
         if version in (RAG_FORMAT, RAG_V2_FORMAT):
             return parsed.checked(question)
         decision = parsed.checked(question, focused=True)
-        if parsed.intent == "missing":
+        if parsed.intent == "missing" and schema is RetrievalPlan:
             decision["missing_fields"] = checked_labels(parsed.evidence_requirements, maximum=4, public=True)
         return decision
 

@@ -61,6 +61,33 @@ def checked_labels(items, *, maximum, topic=False, public=False):
     ))
 
 
+def review_labels(items, *, public, maximum):
+    """Filter each field separately. Only internal topics can contain code syntax."""
+    result = []
+    for raw in items:
+        if not isinstance(raw, str) or not (value := raw.strip()):
+            continue
+        if public:
+            valid = checked_labels([value], maximum=1, public=True)
+        else:
+            # Permit a decorator, an option prefix or a comparison in prose,
+            # without allowing credentials, email addresses or URL input.
+            topic = re.sub(r"(?<![\w.])@(?=[a-zA-Z_])", "", value)
+            topic = re.sub(r"(?<=\w)=(?=\w)", " ", topic).lstrip("-")
+            topic = topic.replace("~/", "home/")
+            valid = (len(value) <= 80 and not _CREDENTIAL.search(value)
+                     and checked_labels([topic], maximum=1, topic=True, public=True))
+        if valid and value not in result:
+            result.append(value)
+            if len(result) == maximum:
+                break
+    return result
+
+
+def review_requirements(topics):
+    return {f"Q{i}": text for i, text in enumerate(topics or ["用户原问题"], 1)}
+
+
 def ranked_limit(plan):
     points = max(len(plan.get("evidence_requirements", [])), len(plan["queries"]))
     return 3 if points < 2 else 5 if points == 2 else 6
@@ -93,6 +120,8 @@ class EvidenceAssessor(Protocol):
 def evidence_limits(plan, observations, entries, assessor: EvidenceAssessor | None):
     requirements = tuple(plan.get("evidence_requirements", ()))
     limits = {"evidence_requirements": list(requirements)}
+    if plan.get("requirement_ids"):
+        limits["requirement_ids"] = list(plan["requirement_ids"])
     ids = {entry["citation"]["chunk_id"]: entry["id"] for entry in entries}
     groups = {}
     for row in observations:

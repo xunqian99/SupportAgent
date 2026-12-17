@@ -20,6 +20,7 @@ from . import (
     answer_scope,
     bound_review,
     evidence_brief,
+    full_review,
     grounded_answer,
     manual_terms,
     publication_review,
@@ -449,7 +450,8 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             "sampling_stopped": False,
             "grounded_answers": getattr(engine, "grounded_answers", False),
             "grounded_format": answer_format,
-            "publication_review": "v2" if semantic and config.support_rag_pipeline == "semantic_review" else False,
+            "publication_review": ({"semantic_review": "v2", "semantic_review_full": "v3"}
+                                   .get(config.support_rag_pipeline, False) if semantic else False),
             "partial_guidance": getattr(engine, "partial_guidance", False),
             "answer_review": getattr(engine, "answer_review", "off"),
             "evidence_guidance": getattr(engine, "answer_review", "off") != "off",
@@ -1110,6 +1112,9 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             inputs["limits"]["needs_observations"] = True
         boundaries = set()
         section_context = grounded and answer_format in grounded_answer.WITH_SECTIONS and not diagnostic
+        if grounded and state.get("publication_review") == "v3":
+            section_context = True
+            inputs["system"] = compose_system = semantic_rag.FULL_DOCUMENT
         entries, gaps, selection = await asyncio.to_thread(
             catalog().build_with_audit, state["observations"], state["confirmed_context"],
             **({"boundaries": boundaries} if section_context else {}),
@@ -1143,7 +1148,7 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
         reviewing = grounded and answer_format == grounded_answer.RAG_V5_FORMAT and state.get("publication_review")
         if reviewing:
             # Active checkpoints from the first review protocol stored True.
-            metadata["publication_review"] = request["publication_review"] = "v2" if reviewing == "v2" else "v1"
+            metadata["publication_review"] = request["publication_review"] = "v1" if reviewing is True else reviewing
         if plan is not None:
             request["compose_format"] = FORMAT_VERSION
             request["render_plan_sha256"] = request_hash({
@@ -1161,7 +1166,15 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             async def compose():
                 source = engine.provider.stream_text(compose_system, built.prompt)
                 renderer = None
-                if reviewing == "v2":
+                if reviewing == "v3":
+                    async def revalidate():
+                        valid, _ = await asyncio.to_thread(catalog().revalidate, actual_catalog, state["confirmed_context"])
+                        return valid
+
+                    renderer = full_review.FullReviewAnswer(
+                        built.prompt, actual_catalog, boundaries=boundaries, revalidate=revalidate,
+                    )
+                elif reviewing == "v2":
                     renderer = bound_review.BoundReviewAnswer(built.prompt, actual_catalog)
                 elif reviewing:
                     renderer = publication_review.ReviewedAnswer(built.prompt, actual_catalog)
