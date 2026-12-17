@@ -4,6 +4,8 @@
 
 ---
 
+[阶段成果、卡点与评测体系](docs/SUPPORT_AGENT_STAGE_REPORT.md) · [评测题库与运行记录清单](docs/SUPPORT_AGENT_EVAL_INVENTORY.md)
+
 ## 核心特性
 
 - **可核验文档解析与混合检索（Evidence-Grounded RAG）**
