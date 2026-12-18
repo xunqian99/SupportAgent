@@ -4,7 +4,7 @@
 
 ---
 
-[阶段成果、卡点与评测体系](docs/SUPPORT_AGENT_STAGE_REPORT.md) · [评测题库与运行记录清单](docs/SUPPORT_AGENT_EVAL_INVENTORY.md)
+[阶段成果与评测体系](docs/SUPPORT_AGENT_STAGE_REPORT.md) · [两轮新资料盲测与失分分析](docs/SUPPORT_AGENT_AB_RESULTS.md) · [优化路线](docs/SUPPORT_AGENT_OPTIMIZATION_ROADMAP.md) · [评测题库与运行记录清单](docs/SUPPORT_AGENT_EVAL_INVENTORY.md)
 
 ## 核心特性
 

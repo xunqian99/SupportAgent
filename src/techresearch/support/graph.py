@@ -998,6 +998,11 @@ def build_support_graph(engine, *, checkpointer=None, event_hook=None, cancel_ev
             else:
                 entries = []
         if not entries or gaps:
+            if state.get("adaptive_context"):
+                from .parent_site import site_need, site_notice
+
+                if notice := site_notice(site_need(state["question"])):
+                    text += "\n\n" + notice
             gaps = [*gaps, text]
         request = {"local_sha256": request_hash({"text": text, "entries": entries, "gaps": gaps})}
         key = f"compose.result:{state['steps']}"

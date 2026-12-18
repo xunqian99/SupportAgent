@@ -1,6 +1,7 @@
 """Opt-in, one-shot document review. No draft token reaches the sink before assembly."""
 
 import json
+from dataclasses import replace
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -8,6 +9,8 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from ..providers import ProviderError
 from .citation_format import checked_quotes
 from .grounded_answer import EMPTY, MAX_LINE, MAX_RECORDS, SKIPPED
+from .parent_evidence import preserves_labels
+from .parent_site import site_need, site_notice
 from .publication_review import _request
 from .rag_policy import _CREDENTIAL, review_labels, review_requirements
 from .rag_publication import FactAnswer
@@ -58,12 +61,20 @@ class SemanticReviewer:
 
     def __init__(self, question, requirements, bound, binder):
         self.requirements, self.bound = requirements, bound
+        self.adaptive = binder.adaptive
         if binder.adaptive:
             self.system += """
 context 按父段原文顺序提供前后文，可能包含例外和不同参数。结合它辨别中英文主体、条件、指代与限制。
 候选中的 〈名称〉 是原文尖括号标记的纯文本展示，核对其中的名称及用途。
 仅 evidence 是该句的直接出处。具体名称或数值必须有对应引文，不能从问题或相似条目移植。
-覆盖按实际将发布的文字评估。即使 evidence 出现了答案，若保留的正文没有表达该要点，仍算遗漏。"""
+覆盖按实际将发布的文字评估。即使 evidence 出现了答案，若保留的正文没有表达该要点，仍算遗漏。
+逐项核对原问。仅当同一句明确表达多个答案时才把它分给多个要点。规划额外添加的要求用 out_of_scope。
+原句与已保留的译文含义完全重复时，把多余的一条标为 irrelevant，不要重复引用。保留独有的条件和例外。
+同一条的多处 evidence 可以分别证明名称与含义。核对比较方向、等号和负号。界面入口须保留具体面板名称。
+仅在原句直接回答该子问时使用 quote。若原文明确支持候选句，优先保留原有的准确表述。
+用户问名称或数值时，不选丢失名称或数值的原句。若 verdict 是 unsupported，action 必须是 drop，quote_id 必须为空。
+以“原文写道”开头的候选表示同一送达段落中的完整原句。只要该原句直接回答某个 requirement，就把它计入对应 coverage；原句含有“可能”等限制时保留该限制，不要因它没有额外解释因果而丢弃。
+只有确实存在未回答的用户子问题时才增加 Q0。其他已保留的候选已经覆盖原问时，不要为了补充背景再增加 Q0。"""
         self.quotes, self.allowed, self.headings = {}, {}, {}
         passages, claims, lookup, contexts = {}, [], {}, {}
         for key, item in bound.items():
@@ -71,6 +82,10 @@ context 按父段原文顺序提供前后文，可能包含例外和不同参数
             passages.update(zip(evidence, (p.text for p in item.primary), strict=True))
             ids = []
             for p in binder.sentences(item):
+                if item.typed_default or item.boolean_effect or (
+                    binder.adaptive and not preserves_labels(item.claim.text, p.text)
+                ):
+                    continue
                 if item.extract and p != item.extract:
                     continue
                 heading = binder.quote_heading(p, item)
@@ -99,13 +114,22 @@ context 按父段原文顺序提供前后文，可能包含例外和不同参数
         verdict = FullReview.model_validate(response)
         if [r.claim_id for r in verdict.checks] != list(self.bound):
             return {}
-        kept = set()
+        kept, rejected = set(), set()
         for row in verdict.checks:
             expected = {"supported": "keep", "partial": "quote", "unsupported": "drop", "irrelevant": "drop"}
             if row.action != expected[row.verdict]:
+                # An explicit rejection overrides an inconsistent replacement.
+                # Never promote it to a partial approval or expose its draft.
+                if (self.adaptive and row.verdict == "unsupported" and row.action == "quote"
+                        and row.quote_id in self.allowed[row.claim_id]):
+                    rejected.add(row.claim_id)
+                    continue
                 return {}
             if row.action == "quote":
                 if row.quote_id not in self.allowed[row.claim_id]:
+                    if self.adaptive and row.quote_id in self.quotes:
+                        rejected.add(row.claim_id)
+                        continue
                     return {}
             elif row.quote_id:
                 return {}
@@ -116,10 +140,24 @@ context 按父段原文顺序提供前后文，可能包含例外和不同参数
             return {}
         for row in verdict.coverage:
             refs = set(row.claim_ids)
-            if (len(refs) != len(row.claim_ids) or not refs <= kept
+            if (len(refs) != len(row.claim_ids) or not refs <= (kept | rejected)
                     or bool(refs) != (row.status in ("covered", "partial"))
                     or (row.requirement_id == "Q0" and row.status != "missing")):
                 return {}
+        if rejected:
+            # No replacement is authorized for this row. Discard it, lower
+            # coverage and recheck every field of the reduced response.
+            if not kept and any(r.verdict != "unsupported" for r in verdict.checks if r.claim_id in rejected):
+                return {}
+            reduced = verdict.model_copy(deep=True)
+            for item in reduced.checks:
+                if item.claim_id in rejected:
+                    item.verdict, item.action, item.quote_id = "unsupported", "drop", ""
+            for coverage in reduced.coverage:
+                if rejected.intersection(coverage.claim_ids):
+                    coverage.claim_ids = [cid for cid in coverage.claim_ids if cid in kept]
+                    coverage.status = "partial" if coverage.claim_ids else "missing"
+            return self.evaluate(reduced)
         return {"review": verdict.model_dump()}
 
 
@@ -180,14 +218,22 @@ class AnswerAssembler:
 class FullReviewAnswer:
     """Adapter for graph streaming. V5 is used only to compute the local fallback."""
 
-    def __init__(self, prompt, catalog, *, boundaries=(), revalidate=None, parent_groups=None):
+    def __init__(self, prompt, catalog, *, boundaries=(), revalidate=None, parent_groups=None,
+                 preserve_claims=None):
         packet = json.loads(prompt)
         self.baseline = FactAnswer(prompt, catalog, sourced=True, scoped=False)
         self.question = self.baseline.question
+        self.site = site_need(self.question) if parent_groups is not None else None
         self.requirements = review_requirements(packet.get("limits", {}).get("evidence_requirements", []))
         self.binder = EvidenceBinder(self.baseline.entries, self.baseline.delivered, boundaries,
                                      self.baseline._private, parent_groups)
+        self.binder.question = self.question
         self.revalidate = revalidate
+        # Read-only replay tools can pin the already-issued claim text and
+        # evidence while still exercising the current candidate discovery. The
+        # production graph leaves this empty, so newly recovered source-only
+        # candidates continue through normal semantic review.
+        self.preserve_claims = dict(preserve_claims or {})
         self.gaps, self.fact_checks, self.witnesses = [], [], {}
         self.summary = None
 
@@ -205,23 +251,57 @@ class FullReviewAnswer:
             if line == "END":
                 finished = True
                 continue
+            if self.binder.adaptive and line.rstrip("。").endswith(("[LIMIT]", "[CHECK]")):
+                # Keep the audit, but never present or cite free-form model instructions.
+                self.fact_checks.append(dict(line=i, verdict="unknown", reason="non_factual", evidence=[]))
+                continue
             claim = parser.parse(i, line)
             bound = self.binder.bind(claim) if claim else None
+            if claim and bound is None:
+                # A translated documentation placeholder can differ from the
+                # source spelling. Keep it review-only and recover only an
+                # exact sentence from the cited passage.
+                bound = self.binder.bind_for_review(claim)
             reason = StructuralValidator.reject_reason(bound) if bound else "invalid_binding"
+            if reason:
+                bound, reason = StructuralValidator.resolve(bound, self.binder, reason)
             if reason in {"missing_declaration", "unverified_default"}:
                 if extracted := StructuralValidator.extract_default(bound, self.binder):
                     bound, reason = extracted, None
+            elif reason == "identifier_mismatch":
+                if extracted := StructuralValidator.extract_method(bound, self.binder):
+                    bound, reason = extracted, None
+            elif reason == "scalar_mismatch":
+                if extracted := StructuralValidator.extract_callback(bound, self.binder):
+                    bound, reason = extracted, None
+            if reason:
+                if extracted := StructuralValidator.source_fallback(bound, self.binder, reason):
+                    bound, reason = extracted, None
             if not reason:
+                if prior := self.preserve_claims.get(claim.id):
+                    prior_labels = tuple(prior.get("evidence") or bound.claim.labels)
+                    prior_topics = tuple(prior.get("topics") or bound.claim.topics)
+                    bound = replace(
+                        bound,
+                        claim=replace(bound.claim, text=prior.get("text", bound.claim.text),
+                                      labels=prior_labels, topics=prior_topics, notation=()),
+                        extract=None,
+                    )
                 claims[claim.id] = bound
-            self.fact_checks.append(dict(line=i, verdict="unknown" if reason else "bound",
+            labels = bound.claim.labels if bound else (claim.labels if claim else ())
+            verdict = "unknown" if reason else "bound"
+            if self.binder.adaptive and reason in {"conflicting_default", "conflicting_comparison"}:
+                verdict = "conflict"
+            self.fact_checks.append(dict(line=i, verdict=verdict,
                                          reason=reason or ("source_only" if bound.extract else "bound_for_review"),
-                                         evidence=list(claim.labels) if claim else []))
+                                         evidence=list(labels)))
         return SemanticReviewer(self.question, self.requirements, claims, self.binder), finished
 
     async def _fallback(self, reviewer):
         async def safe_lines():
             for item in reviewer.bound.values():
-                if not item.extract and not item.claim.notation:
+                if not (item.extract or item.claim.notation or item.added_origin or item.review_only
+                        or item.claim.comparison or item.typed_default):
                     yield item.claim.raw + "\n"
             yield "END"
 
@@ -275,8 +355,8 @@ class FullReviewAnswer:
             # claim/quote permissions before using a restored verdict too.
             try:
                 candidate = FullReview.model_validate(outcome["review"])
-                if reviewer.evaluate(candidate):
-                    review = candidate
+                if checked := reviewer.evaluate(candidate):
+                    review = FullReview.model_validate(checked["review"])
             except ValidationError:
                 pass
         if review is not None:
@@ -304,6 +384,9 @@ class FullReviewAnswer:
                 self.gaps.append("发布前原文核验失败，请重新查询。")
                 self.witnesses = {}
                 text = EMPTY
+        if notice := site_notice(self.site):
+            text += "\n\n" + notice
+            self.gaps.append(notice)
         self.gaps = list(dict.fromkeys(self.gaps))
         if not cancelled():
             yield text

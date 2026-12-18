@@ -88,6 +88,29 @@ def review_requirements(topics):
     return {f"Q{i}": text for i, text in enumerate(topics or ["用户原问题"], 1)}
 
 
+def parent_topics(items):
+    """Keep technical expressions in internal topics only. Never use them as search queries."""
+    result = []
+    for item in items:
+        value = item.strip()
+        if value in result or not value or len(value) > 80 or _CREDENTIAL.search(value):
+            continue
+        if not review_labels([value], public=False, maximum=1):
+            # Re-check the entire field after masking only recognized code punctuation.
+            # Bracketed references, arbitrary assignments and contact details stay blocked.
+            text = re.sub(r"\$([a-zA-Z_]\w*)", r"\1", value, flags=re.ASCII)
+            text = re.sub(r"""(?<=\w)=['"]([a-zA-Z_][\w.-]*)['"]""", r" \1", text, flags=re.ASCII)
+            text = re.sub(r"\[([\d ,，.-]+)\]", r" \1 ", text)
+            text = re.sub(r"\{([\d ,，.-]+|[a-zA-Z_]\w*(?:, *[a-zA-Z_]\w*)+)\}", r" \1 ", text, flags=re.ASCII)
+            text = re.sub(r"「([\w ]+)」", r" \1 ", text)
+            if not review_labels([text], public=False, maximum=1):
+                continue
+        result.append(value)
+        if len(result) == 8:
+            break
+    return result
+
+
 def ranked_limit(plan):
     points = max(len(plan.get("evidence_requirements", [])), len(plan["queries"]))
     return 3 if points < 2 else 5 if points == 2 else 6

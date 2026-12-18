@@ -59,6 +59,15 @@ def select_parent_evidence(pool, ranked, context, branches, counter, *,
     """Spend on whole children, with a fresh coverage decision at each step."""
     from .retrieval import same_passage
 
+    def redundant(candidate, chosen):
+        # Overlap relative to the shorter text can hide an entire definition
+        # behind a short tail. Judge coverage of the prospective neighbor itself.
+        if not same_passage(candidate, chosen):
+            return False
+        overlap = min(candidate["end"], chosen["end"]) - max(candidate["start"], chosen["start"])
+        return (candidate["text"] == chosen["text"]
+                or overlap * 2 >= candidate["end"] - candidate["start"])
+
     result = _direct(pool, min(ranked, slots), branches)
     options = []
     for seed in result:
@@ -67,7 +76,7 @@ def select_parent_evidence(pool, ranked, context, branches, counter, *,
         for item in context.get(key, ()):
             if item["source_version_id"] != seed["source_version_id"]:
                 continue
-            if any(same_passage(h, item) for h in result):
+            if any(redundant(item, h) for h in result):
                 continue
             cost = counter.count(item["text"])
             if 0 < cost <= extra_tokens:
@@ -90,5 +99,5 @@ def select_parent_evidence(pool, ranked, context, branches, counter, *,
         used_sources[seed["source_version_id"]] += 1
         used_seeds[seed["chunk_id"]] += 1
         extra_tokens -= cost
-        options = [o for o in options if o[3] <= extra_tokens and not same_passage(o[1], item)]
+        options = [o for o in options if o[3] <= extra_tokens and not redundant(o[1], item)]
     return result

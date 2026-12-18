@@ -3,17 +3,25 @@
 import hashlib
 import json
 import math
+import re
 import struct
 from collections.abc import Sequence
 from numbers import Real
 
-from sqlalchemy import String, Text, column, func, select, tuple_, update, values
+from sqlalchemy import String, Text, column, func, or_, select, tuple_, update, values
 from sqlalchemy.orm import load_only, undefer
 
 from ..storage import SupportChunk, SupportSource, SupportSourceVersion
 from .chunking import PARENT_LIMITS, PARENT_POLICY
 from .faq import ApprovedAnswers
-from .lexical import identifier_terms, legacy_terms, tokenize
+from .lexical import (
+    asks_for_notation,
+    identifier_terms,
+    legacy_terms,
+    parent_literals,
+    passage_literals,
+    tokenize,
+)
 from .query_cache import QueryVectorCache
 from .run_metrics import record_cache
 
@@ -103,14 +111,20 @@ def reciprocal_rank_fusion(rankings: Sequence[Sequence[str]], k: int = 60) -> li
 
 
 KEYWORD_LIMIT = 20
+PARENT_POOL = 40
+RERANK_LIMIT = 30
 
 
-def keyword_rows(session, base, tokenized, names, *, limit=KEYWORD_LIMIT):
+def keyword_rows(session, base, tokenized, names, *, limit=KEYWORD_LIMIT, literals=()):
     """Run strict search, falling back to any token within the same visibility scope."""
     def search(expression, *, fallback=False):
         tsquery = func.websearch_to_tsquery("simple", expression)
         relevance = func.ts_rank_cd(SupportChunk.terms, tsquery).desc()
         order = []
+        if literals and fallback:
+            # Only score visible rows already matched by the indexed query.
+            # The simple parser drops punctuation and folds uppercase names.
+            order.append(or_(*(func.strpos(SupportChunk.text, term) > 0 for term in literals)).desc())
         if names and fallback:
             # Reserve up to half the pool. A ubiquitous name must not crowd out
             # every other term when the question asks about multiple concepts.
@@ -575,8 +589,32 @@ class SupportRetrievalService:
                     previous = adjacent[0]
         return context
 
+    def _version_notes(self, session, owner_id, profile, query):
+        """Look for release notes without a repeated command name in a matching manual."""
+        if not re.search(r"哪个版本|哪一版|从何时|版本起|版本开始|which version|since when", query, re.I):
+            return []
+        names = set(parent_literals(query)) | set(re.findall(r"\b[A-Za-z]\w*(?:[.-]\w+)+\b", query, re.ASCII))
+        if not names:
+            return []
+        base = self._base_query(owner_id, None, profile=profile)
+        # Match complete command names within the active snapshot. A wildcard
+        # or a partial name must not let another command reserve a result slot.
+        terms = [SupportSource.title.op("~*")(r"(^|[^A-Za-z0-9_.-])" + re.escape(name)
+                                               + r"($|[^A-Za-z0-9_.-])")
+                 for name in sorted(names)[:8] if re.fullmatch(r"[A-Za-z][\w.-]*", name, re.ASCII)]
+        if not terms:
+            return []
+        # PostgreSQL's dot also spans paragraphs. A standalone "Available
+        # since" heading must not absorb an unrelated release in the next row.
+        notes = r"(Starting with|Changed in|New in|Added in|Since|从|自)[^\r\n]{0,36}[0-9]+\.[0-9]+"
+        rows = session.execute(base.where(
+            or_(*terms), SupportChunk.embedding.is_not(None),
+            SupportChunk.text.op("~*")(notes),
+        ).order_by(SupportChunk.ordinal.desc(), SupportChunk.id).limit(4))
+        return [self._hit(row) for row in rows]
+
     async def search_plan(self, owner_id, query, provider, *, scheme, limit, plan, context_counter=None):
-        """Batch once, retrieve in one corpus snapshot and rerank against the user's question."""
+        """Batch once, retrieve in one corpus snapshot and rerank against the user's knowledge request."""
         from .agent import MAX_RETRIEVAL_DOCUMENTS
         from .parent_context import POLICY, select_parent_evidence
 
@@ -598,7 +636,7 @@ class SupportRetrievalService:
             batches = [
                 self._candidates_in_session(
                     session, owner_id, text, scheme=scheme, version_ids=None,
-                    profile=profile, query_vector=vector,
+                    profile=profile, query_vector=vector, adaptive=adaptive,
                 )
                 for text, vector in zip(queries, vectors, strict=True)
             ]
@@ -607,13 +645,35 @@ class SupportRetrievalService:
                 rows = session.execute(base.where(SupportChunk.id.in_(ids), SupportChunk.embedding.is_not(None)))
                 by_id = {row[0].id: self._hit(row) for row in rows}
                 batches.append([by_id[key] for key in ids if key in by_id])
-            candidates, leaders = merge_candidates(batches, preferred_names=identifier_terms(query))
+            literals = parent_literals(query)[:6] if adaptive else []
+            if adaptive:
+                # An @ expression may have been removed by the privacy filter.
+                # Recover notation from the visible original-query pool only.
+                hints = [h["text"] for h in batches[0][:12]] if asks_for_notation(query) else queries[1:]
+                literals.extend(term for hint in hints for term in parent_literals(hint)
+                                if term.startswith("@{") and term not in literals)
+            notes = self._version_notes(session, owner_id, profile, query) if adaptive else []
+            if notes:
+                batches.append(notes)
+            candidates, leaders = merge_candidates(
+                batches, preferred_names=identifier_terms(query), literals=literals[:8],
+                version_notes={hit["chunk_id"] for hit in notes},
+            )
             if ranked is not None:
                 context = self._section_context(session, owner_id, profile, candidates)
         if scheme == "hybrid_rerank" and candidates:
-            candidates = await self._rerank_hits(candidates, query, provider, include_titles=True)
+            from .parent_site import document_query
+
+            focus = document_query(query) if adaptive and plan.get("site_need") else query
+            candidates = await self._rerank_hits(candidates, focus, provider, include_titles=True)
         if adaptive:
             groups = leaders[1:len(queries)] if plan["strategy"] == "subquestions" else []
+            if plan.get("site_need") and len(plan["queries"]) == 1 and len(leaders) > 1:
+                # Reserve the strongest knowledge-only retrieval result within the usual direct limit.
+                groups = [leaders[1][:1]]
+            if notes:
+                groups.append(leaders[-1])
+            groups.extend(_literal_groups(candidates, literals[:8])[:2])
             return select_parent_evidence(candidates, ranked, context, groups, context_counter, slots=limit)
         if ranked is not None:
             return ranked_evidence(candidates, ranked, context)
@@ -656,7 +716,7 @@ class SupportRetrievalService:
         return hits[:limit]
 
     def _candidates_in_session(
-        self, session, owner_id, query, *, scheme, version_ids, profile, query_vector,
+        self, session, owner_id, query, *, scheme, version_ids, profile, query_vector, adaptive=False,
     ):
         all_hits: dict[str, dict] = {}
         rankings: list[list[str]] = []
@@ -664,19 +724,23 @@ class SupportRetrievalService:
             owner_id, version_ids, keyword_only=scheme == "keyword",
             profile=None if scheme == "keyword" else profile,
         )
+        pool = PARENT_POOL if adaptive else KEYWORD_LIMIT
         if scheme in {"keyword", "hybrid", "hybrid_rerank"}:
-            rows = keyword_rows(session, base, tokenize(query), identifier_terms(query))
+            rows = keyword_rows(session, base, tokenize(query), identifier_terms(query),
+                                limit=pool, literals=parent_literals(query)[:6] if adaptive else ())
             all_hits.update((row[0].id, self._hit(row)) for row in rows)
             rankings.append([row[0].id for row in rows])
         if scheme in {"vector", "hybrid", "hybrid_rerank"}:
             rows = session.execute(
                 base.where(SupportChunk.embedding.is_not(None))
                 .order_by(SupportChunk.embedding.cosine_distance(query_vector), SupportChunk.id)
-                .limit(20 if scheme != "vector" else 10)
+                .limit(pool if scheme != "vector" else 10)
             ).all()
             all_hits.update((row[0].id, self._hit(row)) for row in rows)
             rankings.append([row[0].id for row in rows])
-        ranked = reciprocal_rank_fusion(rankings)[:30]
+        ranked = reciprocal_rank_fusion(rankings)
+        if not adaptive:
+            ranked = ranked[:RERANK_LIMIT]
         return [dict(all_hits[key], retrieval_score=score) for key, score in ranked]
 
     @staticmethod
@@ -747,32 +811,53 @@ def ranked_evidence(candidates, limit, context):
     return direct + extra
 
 
-def merge_candidates(batches, *, preferred_names=()):
+def _literal_groups(pool, literals):
+    """Prefer an exact occurrence in prose over a bare option in a synopsis."""
+    if not literals:
+        return []
+    matches = {name: [] for name in literals}
+    descriptions = {name: [] for name in literals}
+    for hit in pool:
+        for name, count in passage_literals(hit["text"], literals):
+            (descriptions if count == 2 else matches)[name].append(hit["chunk_id"])
+    return sorted((descriptions[k] or matches[k] for k in matches if matches[k]), key=len)
+
+
+def merge_candidates(batches, *, preferred_names=(), literals=(), version_notes=()):
     """Keep the strongest results of every branch even when other lists overlap heavily."""
     by_id = {hit["chunk_id"]: hit for batch in batches for hit in batch}
     rankings = [[hit["chunk_id"] for hit in batch] for batch in batches]
     representatives = {}
     unique = {}
+    matches = {key: passage_literals(hit["text"], literals)
+               for key, hit in by_id.items()} if literals else {}
     for key, score in reciprocal_rank_fusion(rankings):
         hit = by_id[key]
-        representative = next((k for k, other in unique.items() if same_passage(hit, other)), key)
+        # The only release note may be in the last line of a short overlapping
+        # chunk. A substitute for that branch must also contain its full text.
+        representative = next((k for k, other in unique.items() if same_passage(hit, other)
+                               and (not matches or matches[key] <= matches[k])
+                               and (key not in version_notes or hit["text"] in other["text"])), key)
         representatives[key] = representative
         if representative == key:
             unique[key] = dict(hit, retrieval_score=score)
     leaders = [list(dict.fromkeys(representatives[key] for key in row[:3])) for row in rankings]
     reserved = {key for group in leaders for key in group}
+    for group in _literal_groups(unique.values(), literals):
+        if len(reserved) < RERANK_LIMIT and reserved.isdisjoint(group):
+            reserved.add(group[0])
     # Reserve the best original-query match for each requested symbol without
     # counting it twice in RRF or overriding the final reranker.
     missing = set(preferred_names)
     for hit in batches[0] if batches else ():
-        if not missing or len(reserved) >= 30:
+        if not missing or len(reserved) >= RERANK_LIMIT:
             break
         matched = missing.intersection(identifier_terms(hit["text"]))
         if matched:
             reserved.add(representatives[hit["chunk_id"]])
             missing.difference_update(matched)
     for key in unique:
-        if len(reserved) >= 30:
+        if len(reserved) >= RERANK_LIMIT:
             break
         reserved.add(key)
     return [hit for key, hit in unique.items() if key in reserved], leaders

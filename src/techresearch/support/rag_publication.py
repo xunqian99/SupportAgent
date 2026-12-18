@@ -45,6 +45,12 @@ class Passage:
         return [(self.key, self.span)]
 
 
+def _plain_word(text, match):
+    return (not text[:match.start()].endswith((".", "/", "\\", "-", "\x60", "_"))
+            and not text[match.end():].lstrip().startswith(("=", "(", "/", "\\", "\x60"))
+            and text[:match.start()].count("\x60") % 2 == 0)
+
+
 def _literal_form(statement, text, *, prose_case=False):
     for value in _QUOTED_NAME.findall(statement):
         if not re.search(r"(?<!\w)" + re.escape(value) + r"(?!\w)", text, re.ASCII):
@@ -54,13 +60,13 @@ def _literal_form(statement, text, *, prose_case=False):
         pattern = re.escape(value)
         # Only unquoted compound words are subject to sentence capitalization.
         # Leave paths, code spans, option spellings and function names exact.
-        if (prose_case and match[4] and value[1:].islower()
-                and not statement[:match.start()].endswith((".", "/", "-"))
-                and not statement[match.end():].lstrip().startswith(("=", "(", "/"))
-                and all(word.isalpha() for word in value.split("-"))):
-            pattern = "(?i:" + value[0] + ")" + re.escape(value[1:])
         if not re.search(r"(?<!\w)" + pattern + r"(?!\w)", text, re.ASCII):
-            return False
+            if not (prose_case and match[4] and value[1:].islower() and _plain_word(statement, match)
+                    and all(word.isalpha() for word in value.split("-"))):
+                return False
+            folded = r"(?<!\w)(?i:" + value[0] + ")" + re.escape(value[1:]) + r"(?!\w)"
+            if not any(_plain_word(text, m) for m in re.finditer(folded, text, re.ASCII)):
+                return False
         if match[2] and not re.search(r"(?<!\w)" + re.escape(value) + r"\s*\(", text, re.ASCII):
             return False
     if _INLINE_HASH.search(statement) and "#" not in text:

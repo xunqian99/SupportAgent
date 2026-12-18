@@ -1,5 +1,48 @@
 # 离线复算 RAG 检索与回答质量
 
+## 新资料盲测和版本记录回放
+
+[AA、AB 实测与逐环节分析](SUPPORT_AGENT_AB_RESULTS.md)使用相同模型、隔离配置和每题两点的评分规则。首轮 84/100，第二轮 85/100。AB 中 150/150 个文档参考区间进入生成请求，草稿的 140 个有据点到发布还剩 131 个。缺证为 15/20，混合 7/10。新资料难度不同，不能把分差解释为某项修复的净收益。
+
+版本记录的重叠短段与跨行匹配在盲测后另行修正。本地 90 题固定向量与重排顺序下，恢复 AA031 的一处版本信息。工作区只相对 AB 改动了检索代码与对应测试。下面命令从项目根目录执行，读取本地已封存资料，不连接数据库或模型。前两项核对每批题单、参考区间、引文坐标、可见评分和逐请求用量。第三项核对跨批去重、费用和清理记录。最后一项要求工作区仍与 `1ee57045ee84` 的源码和测试清单相符。
+
+```powershell
+$env:PYTHONIOENCODING = 'utf-8'
+$runs = 'artifacts/support-agent/S6'
+$python = '.\.venv\Scripts\python.exe'
+& $python -B "$runs/parent-blind-aa-1218/verify.py"
+& $python -B "$runs/parent-blind-ab-1218/verify.py"
+& $python -B "$runs/parent-scope-aa-1218/verify-batches.py"
+& $python -B "$runs/parent-scope-aa-1218/check-tail.py"
+```
+
+## 候选召回和双要点保留
+
+[Y、Z 结果与复查入口](SUPPORT_AGENT_Y_RESULTS.md)记录两份冻结源码。Y 主评 81/100，混合 3/10，重排前参考区间由旧候选 200/202 增至 201/202。最终实际送达 201/202，有答案题保留 125/140 个草稿要点。第二版 Z 主评 7/10，混合 2/2。新候选 17/20，旧候选 20/20，父段补充后送达 20/20。两次对照复用各自的查询和数据库快照，只对比重排前候选。不同题库与不同版本的分差不能归因到单个改动。
+
+以下在项目根目录直接复查本地归档，无需访问模型或数据库。分批核对题单、原文区间、实际引文、逐题评分与用量，再校验源码和清理收据。最后一项要求工作区源码仍匹配 Z 冻结清单。
+
+```powershell
+$env:PYTHONIOENCODING = 'utf-8'
+$runs = 'artifacts/support-agent/S6'
+python -B "$runs/parent-blind-y-1218/verify.py"
+python -B "$runs/parent-blind-y-1218/w_audit.py"
+python -B "$runs/parent-precision-z-1218/verify.py"
+python -B "$runs/parent-precision-z-1218/final_check.py"
+```
+
+固定草稿的[候选行对照](../artifacts/support-agent/S6/parent-precision-z-1218/offline.json)只代表进入复核的资格。W 的[第一版](../artifacts/support-agent/S6/parent-precision-z-1218/pg_first.json)和[第二版](../artifacts/support-agent/S6/parent-precision-z-1218/pg_local.json)对照使用实际 PostgreSQL 词项、相同的本地固定向量和模拟重排。只有首次真实执行计入对应版本的盲测结果。
+
+## W 批跨领域盲测
+
+[冻结输入、分项结果与误删归因](SUPPORT_AGENT_W_RESULTS.md)记录了 110 次首次回答。主评 80/100，混合专项 6/10。核对了 176 个参考位置与 136 个发布引文片段，主评 13 道题丢失有据内容，1 道不当扩大了原文结论。
+
+## 父段 V 批修复回归
+
+[完整记录](SUPPORT_AGENT_V_REPAIR_RESULTS.md)区分固定草稿、全量同题运行和后续定向验证。原 V 批的 15 个误删点在固定输入上均能送审。首轮真实模型同题主评 92/100，混合专项 9/10。用 `python -m scripts.replay_parent_drafts --transfer` 可在本地封存材料上检查新增候选、实际证据坐标及现场说明。缺少封存输入时不要用新生成的题目代替。
+
+## 通用离线工具
+
 在 `research-agent` 目录运行 [rag_quality.py](../scripts/rag_quality.py)。脚本只使用 Python 标准库，读取本地文件并向标准输出打印 JSON。不会连接模型、数据库或网络，也不会改写实验记录。
 
 ## 从新克隆开始
@@ -304,3 +347,86 @@ python -m scripts.replay_full_review "$base/rag-v5-eval20-1217" "$base/rag-v5-bo
 修复后换用 Kubernetes 和 Playwright 文档，仅跑实验组。中文和英文资料各 9/10，一题引用了补充片段。失分来自英文首字母大小写与跨段布尔条件。随后提交 `7fdd708` 对 40 份父子分块草稿做了离线回放，原候选保留，五条曾被误删的必答事实均能送审。没有重跑付费模型，不推算修复后分数。
 
 两批分别消耗约 2.76 和 1.52 元，均含建库。问题和答案由 AI 编写与评审，未完成人工独立审核。18/20 的 Wilson 95% 区间按独立样本近似为 69.9% 至 97.2%，题目还存在同文档相关性。单批点估计无法证明稳定泛化或两种架构的准确率差异。逐题结果、用量、引文及空白人工审核表保存在本地 `artifacts/support-agent/S6/adaptive-parent-lab-1217/review.md` 和 `artifacts/support-agent/S6/adaptive-parent-check-1217/review.md`。
+
+## 父段问答逐点回放
+
+2026 年 12 月 17 日，按[优化路线](SUPPORT_AGENT_OPTIMIZATION_ROADMAP.md)在当前工作区验证。保持 `section_window_v1` 和 `semantic` 默认配置。以下离线回放没有供应商请求。实验输出保存在本地，Git 克隆不含 `artifacts/`。
+
+| 变化 | 已核对的边界 |
+| --- | --- |
+| 具体名称回查 | 父段模式核对带下划线的技术名称。若所引段落没写方法名，只允许同一子块紧邻上文中唯一的方法调用补足普通描述，并同时保留两处原文。T14 保留了方法说明与路径规则 |
+| 原句替代 | 在父段模式输入历史草稿，K08 仅送审含方法调用的原句，去掉无据的形参名。J05 仅送审紧邻的两句原文，保留前提和回调返回条件。复核失败时都不发布这些候选 |
+| 普通词与代码 | 同时检查草稿和原文字面上下文，避免把选项、路径、成员访问、代码片段当成普通连字符词。保留段落边界，避免句号与下段英文拼接 |
+| 覆盖与重复 | 复核提示要求按最终可见句逐项判断，区分额外规划与真实缺口，避免译文与原句重复。仍需单列多余缺口 |
+
+在仓库根目录有 P、T 原始材料时，运行以下只读命令。输出到标准输出，不连接数据库或供应商。
+
+```powershell
+.venv\Scripts\python.exe -B -m scripts.replay_parent_drafts
+```
+
+[回放工具](../scripts/replay_parent_drafts.py)校验冻结摘要与已送达目录，按[独立的草稿行号标注](../data/support-agent/evaluation/parent-draft-points.json)输出原判定、可见句、本地检查和出处。标注由 AI 根据原必答点整理，允许同一行对应两个必答点，也允许一个点跨多行。新复核、正文与分数均保留空值。
+
+- [逐点记录](../artifacts/support-agent/S6/parent-publication-1217/audit-final.json)覆盖 40 题、80 点。104 条原候选的正文与直接段号不变，P15、P17、P20、T12、T19 各新增 1 条，共 109 条。该项复现了此前离线结果。
+- [组装测试](../tests/support_agent/test_parent_draft_replay.py)给五份变化的草稿提供预设判定，五份都能展示两项并回查原文。其余 35 份使用原判定重建，正文逐字一致。不能据此推算新模型通过率。[正反例和故障测试](../tests/support_agent/test_parent_publication.py)覆盖错误名称、大小写、条件冲突、超时、无效复核及发布前来源撤销。
+- [检索和诊断复算](../artifacts/support-agent/S6/parent-publication-1217/support_audit.json)在旧排序上关掉补充，40 题的直接命中顺序保持不变。历史补充共 97 块，约 4,140 个正文 tokens，T16 直接引用过补充块。未重新生成两组答案。固定 24 道诊断题的历史发布协议回放正文未变，65 处运行引用的环境、工具和观察时间匹配。没有重测实时 MCP 或重判因果结论。
+- [完整回归](../artifacts/support-agent/S6/parent-publication-1217/full.txt)为 6,428 通过、24 跳过、5 条 Alembic 警告、36 项子测试通过。Ruff 检查通过。
+
+### 五题真实复核
+
+按[五题计划](../artifacts/support-agent/S6/parent-publication-1217/five/plan.json)固定原始草稿和证据，分别向 `qwen4-max` 发出一次整答复核请求，走正文组装和引文回查。P15、P17、P20、T12、T19 均通过原两点标准，共 10/10 点有据，未发现新增无据关键断言。P17 额外提示了一项关于 props 写法的缺口。五次请求按本地用量估算合计 0.12096 元。[实际收据](../artifacts/support-agent/S6/parent-publication-1217/five/live/receipt.json) · [逐题 AI 核对](../artifacts/support-agent/S6/parent-publication-1217/five/live-audit.json)
+
+这五题只重新执行复核和发布，没有重新检索或生成草稿。P、T 的历史分数仍为 17/20、18/20。新题单独统计。
+
+## N 批百题与返回值修复
+
+[跨资料百题](SUPPORT_AGENT_N_RESULTS.md)严格通过 79/100，误删 16/136。19 组有效的父段补充开关对照均通过 16 题。缺证追问、冲突题、失败记录和用量在报告中分列。
+
+评测结束后，针对 N045、N049、N052、N055 的误删补了[双出处回归](../tests/support_agent/test_parent_return_value.py)。仅当独立返回值段与同一子块内的方法调用或语法声明匹配时，才把两段都交给复核。标题不能单独证明方法名。语法段不能替换返回值结论，复核无效时跳过此类候选。
+
+以 R11 / TC-S4-06 为边界，先运行 `python -m pytest -q tests/support_agent/test_parent_return_value.py`。修正旧模式的测试预期后，留下 [2 项业务失败](../artifacts/support-agent/S6/parent-holdout-1217/audit/return-red-verified.txt)。补充调用冲突和错误原句替换反例后又有 [4 项失败](../artifacts/support-agent/S6/parent-holdout-1217/audit/return-boundary-red.txt)。修复后，连同 `test_parent_publication.py` 与 `test_parent_draft_replay.py`，[35 项通过](../artifacts/support-agent/S6/parent-holdout-1217/audit/return-green.txt)。
+
+在隔离的 PostgreSQL 上执行 `python -m pytest -q tests/support_agent -k "parent or rag or semantic or review or passage or fact or publication or ground or citation"`。[首轮](../artifacts/support-agent/S6/parent-holdout-1217/audit/return-related.txt) 1,744 通过、12 跳过，两个诊断语料测试要求固定的本机 15434 端口，使用该端口单独[补跑两项](../artifacts/support-agent/S6/parent-holdout-1217/audit/return-corpus.txt)均通过，合计 1,746 通过。Ruff 通过。上一轮全量结果属于 N 批运行前的版本。当时仅离线验证了返回值修复，后续真实复核见下节。
+
+## 父段联合核验实测
+
+2026 年 12 月 17 日，R11 / TC-S4-06。本次修复限定在 `semantic_review_parent`，未改变默认配置。将方法或属性名和直接说明分别绑定到已送达的原文，检查比较符号、数值和条件，拒绝用其他字段的值作证。复核时限制原句替换，新增候选无法在复核失败时降级发布。见[绑定逻辑](../src/techresearch/support/review_evidence.py)、[比较和声明](../src/techresearch/support/parent_evidence.py)、[复核协议](../src/techresearch/support/full_review.py)。
+
+| 执行范围 | 结果 | 费用估算 |
+| --- | --- | ---: |
+| [N 批固定草稿](../artifacts/support-agent/S6/parent-joint-review-1217/review-audit.json) | 全部 78 份非空主评草稿，64/78 → 77/78。13 份改善、1 份退步，175 处引用坐标通过 | 2.70669 元 |
+| [JX 新题单次全链路](../artifacts/support-agent/S6/parent-joint-review-1217/target-audit.json) | 重建旧资料 50 篇、711 块，12 道针对性新题通过 9 题，20/24 点，16 处引用坐标通过 | 1.31365 元 |
+| [后续更改定向验证](../artifacts/support-agent/S6/parent-joint-review-1217/final-audit.json) | 对比两批复核输入，仅 5 份变化。各调用一次，5/5 通过，11 处引用坐标通过 | 0.17274 元 |
+
+**N 批固定草稿**仅重跑真实整答复核和发布。排除 20 道现场追问和 2 道没有草稿的请求失败。68 道有答案题从 57 题通过增至 67 题，10 道冲突题由 8 题增至 10 题。此前误删的 16 个有据点全部恢复，N013 发生新误删，有据点保留 135/136，误删率从 11.8% 降至约 0.74%。77 次复核有效，N030 复核无效，按降级正文判通过。未发现新增无据关键断言。该轮覆盖校验、提示和模型采样的共同影响。
+
+**第二次修复**处理两处问题。N013 把无限迭代说明换成了带省略号的代码示例，现已禁止此类原句替换。JX07、JX09、JX10 的布尔属性名和条件分开，现能在紧邻声明和读写方法匹配时补齐出处，区分初始值和开启后的行为。三题及受省略号规则影响的 N013、N014 均通过独立定向复核。保留两批首轮结果，不用定向结果回填。
+
+共 214 次请求，按本地用量估算 **4.19308 元**，本轮预算 15 元，无未知用量，未核供应商账单。模型沿用 N 批。AI 出题、逐答核对，未做人审签署，复用了已有资料。原 [N 批 79/100](SUPPORT_AGENT_N_RESULTS.md) 不变，尚无最终版本的全新资料百题实测。
+
+[新增测试](../tests/support_agent/test_parent_joint_evidence.py)先复现 [18 项失败](../artifacts/support-agent/S6/parent-joint-review-1217/red.txt)，后续留有[截断原句](../artifacts/support-agent/S6/parent-joint-review-1217/ellipsis-red.txt)和[布尔属性](../artifacts/support-agent/S6/parent-joint-review-1217/boolean-red.txt)失败记录。[四个定向测试文件](../artifacts/support-agent/S6/parent-joint-review-1217/final-tests.txt)共 75 通过。执行 `python -m pytest -q tests/support_agent -k "parent or (s4 and (rag or review or passage or fact or semantic or citation or grounded))"`，[相关回归](../artifacts/support-agent/S6/parent-joint-review-1217/related.txt) 968 通过、4 跳过，包含前述定向用例。Ruff 通过。仅使用独立本机测试库，结束后已清理。未重跑完整发布与实时 MCP 验收。
+
+## 父段缺证追问实测
+
+2026 年 12 月 17 日。N 批原成绩为 14/20，20 题均触发追问。6 道失分题中，模型会向用户索要自己应当推算的差值、遮挡者或裁切方向，也会多要插入历史和过滤规则，或遗漏必要的测量条件。目标为固定 20 题至少通过 18 题。
+
+[规划器](../src/techresearch/support/semantic_rag.py)沿用一次模型请求，区分已有信息、原始观测和待求结论。仅在 `semantic_review_parent` 中，由模型标明记录的配对方式，[程序](../src/techresearch/support/parent_observations.py)对已通过展示与隐私检查的字段做去重，补充比较条件。例如已知同一视口下更新前的按钮宽度，只问更新后的宽度。比较录屏中两个位置时，要求同一帧、同一坐标系的读数和单位，系统负责算差值。默认配置未变。
+
+### 每版均使用完整样本
+
+用原批次资料的 48 个公开标题重建请求，旧版 20 个请求摘要与原记录逐项相同。调用真实 `qwen4-max` 执行产品规划和追问生成，每个版本每题一次，复核用的必答点不进入模型。缺证题按最终追问能否同时覆盖两点、说明限制、避免不必要的材料和要求用户自行推断判分。路由对照要求意图和动作正确且未降级。未执行后续检索、答案生成或整答复核。
+
+| 验证 | N 旧题 | M 专项追问 | M 路由对照 | 估算费用 |
+| --- | ---: | ---: | ---: | ---: |
+| [第一版提示及字段过滤](../artifacts/support-agent/S6/parent-missing-1217/audit.json) | 13/20 | 7/12 | 8/8 | 0.92882 元 |
+| [第二版消除历史条件冲突](../artifacts/support-agent/S6/parent-missing-1217-v2/audit.json) | 13/20 | 9/12 | 7/8 | 0.84585 元 |
+| [第三版让模型选择配对条件](../artifacts/support-agent/S6/parent-missing-1217-v3/audit.json) | 16/20 | 8/12 | 7/8 | 0.92478 元 |
+| [最终代码对第三版模型输出离线回放](../artifacts/support-agent/S6/parent-missing-1217-final/report.json) | **20/20** | **12/12** | **7/8** | 0 元 |
+
+第三版修复了原来 6 道失败题，N016、N036、N058、N098 又出现退步。最终增加并发读写时序、规则优先级与物理遮挡的区别、访问时序列长度及逐项选择记录，保留实测计数和名称相近的合法字段。40 个请求摘要不变，程序修改了 [11 份可见追问](../artifacts/support-agent/S6/parent-missing-1217-final/replay.json)，其余输出与评分保持原样。20/20 是固定输出回放，未再次抽取模型答案。M18 的混合问题仍走文档检索，但模型只生成一条子查询，触发原问题直接检索，按严格口径计错。
+
+**另取 20 个专项场景首次真实调用**，X01～X12 缺证追问 **12/12**，含两道带历史信息的题。X13～X20 路由对照 **8/8**，含知识、混合、澄清和寒暄。X01、X09 同一材料的表述仍有重复。新题针对已知风险设计，小样本且仅由 AI 出题和判分，无独立人审。无法据此推算百题全链路准确率。[题目](../artifacts/support-agent/S6/parent-missing-1217-final/cases.json) · [冻结清单](../artifacts/support-agent/S6/parent-missing-1217-final/plan.json) · [逐题记录](../artifacts/support-agent/S6/parent-missing-1217-final/audit.json)
+
+X 批费用 0.45906 元。缺证优化共 140 次请求、300187 tokens、无未知用量，估算 **3.15851 元**。加上联合核验 4.19308 元，本次授权的 15 元共使用 **7.35159 元**，剩余 **7.64841 元**。金额按本地未折扣单价和供应商返回用量估算，未核账单。
+
+[38 项定向测试](../tests/support_agent/test_parent_missing.py)均通过，保留[最初失败](../artifacts/support-agent/S6/parent-missing-1217/red.txt)、[配对条件失败](../artifacts/support-agent/S6/parent-missing-1217/red3.txt)和[相近字段误删](../artifacts/support-agent/S6/parent-missing-1217/red5.txt)记录。与上一节相同的[相关回归](../artifacts/support-agent/S6/parent-missing-1217/related.txt)共 1006 通过、4 跳过，含定向测试。Ruff 通过，隔离测试库已清理。未执行完整发布和实时诊断验收。
